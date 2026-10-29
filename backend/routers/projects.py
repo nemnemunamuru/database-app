@@ -20,21 +20,21 @@ import uuid
 import html
 from datetime import datetime
 
-from fastapi import APIRouter, Body, HTTPException, UploadFile, File as FastAPIFile
+from fastapi import APIRouter, Body, HTTPException, Query, UploadFile, File as FastAPIFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import NullPool
 
+from backend.database import DB_DIR
 from backend.models import Base, Experiment, Project, Result
 from backend.routers.io import MODEL_ORDER
 
 router = APIRouter()
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
-_HERE = os.path.dirname(__file__)
-PROJECTS_DIR = os.path.normpath(os.path.join(_HERE, "..", "..", "db", "projects"))
+PROJECTS_DIR = os.path.join(DB_DIR, "projects")
 MANIFEST_FILE = os.path.join(PROJECTS_DIR, "manifest.json")
 
 
@@ -362,28 +362,60 @@ def list_project_experiments(project_id: str):
         db.close()
 
 
-@router.get("/{project_id}/export/csv")
-def export_project_experiments_csv(project_id: str):
-    """Export all project experiments with their related configuration fields."""
-    from backend.routers.experiments import _build_export_row
+def _project_export_rows(project_id: str) -> list[dict[str, object]]:
+    """Build detailed CSV rows using project records with main DB fallbacks."""
+    from backend.routers.experiments import _flatten_export_value
 
     db = _project_session(project_id)
     try:
-        rows = [_build_export_row(exp, db) for exp in db.query(Experiment).order_by(Experiment.experiment_id).all()]
-        columns = list(dict.fromkeys(key for row in rows for key in row))
-        output = io.StringIO()
-        output.write("\ufeff")
-        writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({key: row.get(key, "") for key in columns})
-        return StreamingResponse(
-            iter([output.getvalue()]),
-            media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": f"attachment; filename=project_{project_id}_experiments.csv"},
-        )
+        experiment_ids = [exp.experiment_id for exp in db.query(Experiment).order_by(Experiment.experiment_id).all()]
     finally:
         db.close()
+    rows: list[dict[str, object]] = []
+    for experiment_id in experiment_ids:
+        detail = get_experiment_deep(project_id, experiment_id)
+        experiment = detail.pop("experiment")
+        detail = {**experiment, **detail}
+        flat: dict[str, object] = {}
+        _flatten_export_value("", detail, flat)
+        rows.append(flat)
+    return rows
+
+
+def _project_export_columns(rows: list[dict[str, object]]) -> list[str]:
+    """Return only fields that contain a value in at least one experiment."""
+    all_columns = list(dict.fromkeys(key for row in rows for key in row))
+    return [
+        column for column in all_columns
+        if any(row.get(column) not in (None, "", [], {}) for row in rows)
+    ]
+
+
+@router.get("/{project_id}/export/columns")
+def list_project_export_columns(project_id: str):
+    rows = _project_export_rows(project_id)
+    return {"columns": _project_export_columns(rows)}
+
+
+@router.get("/{project_id}/export/csv")
+def export_project_experiments_csv(project_id: str, columns: str | None = Query(default=None)):
+    """Export selected project experiment fields as CSV."""
+    rows = _project_export_rows(project_id)
+    all_columns = _project_export_columns(rows)
+    selected = [column.strip() for column in columns.split(",") if column.strip() in all_columns] if columns else all_columns
+    if not selected:
+        selected = all_columns
+    output = io.StringIO()
+    output.write("\ufeff")
+    writer = csv.DictWriter(output, fieldnames=selected, extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: row.get(key, "") for key in selected})
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=project_{project_id}_experiments.csv"},
+    )
 
 
 # ── Create experiment in project ──────────────────────────────────────────────
@@ -414,9 +446,85 @@ def create_project_experiment(project_id: str, req: ExperimentPayload):
             return _row(existing)
         exp = Experiment(experiment_id=new_id, **payload)
         db.add(exp)
+        _copy_related_from_main(db, payload)
         db.commit()
         db.refresh(exp)
         return _row(exp)
+    finally:
+        db.close()
+
+
+def _copy_group(src: Session, dst: Session, model, col: str, val) -> list[dict]:
+    """Copy rows where model.col == val from src to dst unless dst already has them."""
+    if not val:
+        return []
+    rows = dst.query(model).filter(getattr(model, col) == val).all()
+    if not rows:
+        rows = src.query(model).filter(getattr(model, col) == val).all()
+        for r in rows:
+            dst.add(model(**_row(r)))
+        dst.flush()
+    return [_row(r) for r in rows]
+
+
+def _copy_related_from_main(proj_db: Session, exp_row: dict) -> None:
+    """Copy every record referenced by an experiment from the main DB into the project DB."""
+    from backend.database import SessionLocal
+    from backend.routers.masters import _dyn_param_models
+    from backend.models import (
+        GalvanoSystem, Ftheta, Optics, LaserDevice, LaserBeam, Doe,
+        WeldingCondition, TrajectorySet, MainTrajectory, LineParameter,
+        SubTrajectory, WobblingParameter,
+        ExperimentMaterial, MaterialState, Material,
+        ShieldingCondition, Observation, File,
+    )
+
+    main_db = SessionLocal()
+    try:
+        def cp(model, col, val):
+            if not val:
+                return []
+            _copy_group(main_db, proj_db, model, col, val)
+            return [_row(row) for row in proj_db.query(model).filter(getattr(model, col) == val).all()]
+
+        for gs in cp(GalvanoSystem, "galvano_system_id", exp_row.get("galvano_system_id")):
+            cp(Ftheta, "ftheta_id", gs.get("ftheta_id"))
+            for o in cp(Optics, "optics_id", gs.get("optics_id")):
+                for ld in cp(LaserDevice, "laser_device_id", o.get("laser_device_id")):
+                    cp(LaserBeam, "laser_beam_id", ld.get("laser_beam_id"))
+                cp(Doe, "doe_id", o.get("doe_id"))
+
+        for wc in cp(WeldingCondition, "welding_condition_id", exp_row.get("welding_condition_id")):
+            for ts in cp(TrajectorySet, "trajectory_set_id", wc.get("trajectory_set_id")):
+                for mt in cp(MainTrajectory, "main_trajectory_id", ts.get("main_trajectory_id")):
+                    parameter = _dyn_param_models().get(f"{mt.get('main_trajectory_type')}_parameter", (LineParameter, "main_trajectory_type_parameter_id"))
+                    cp(parameter[0], parameter[1], mt.get("main_trajectory_parameter_id"))
+                for st in cp(SubTrajectory, "sub_trajectory_id", ts.get("sub_trajectory_id")):
+                    parameter = _dyn_param_models().get(f"{st.get('sub_trajectory_type')}_parameter", (WobblingParameter, "sub_trajectory_type_parameter_id"))
+                    cp(parameter[0], parameter[1], st.get("sub_trajectory_parameter_id"))
+
+        for em in cp(ExperimentMaterial, "experiment_material_id", exp_row.get("experiment_material_id")):
+            for ms in cp(MaterialState, "material_state_id", em.get("material_state_id")):
+                cp(Material, "material_id", ms.get("material_id"))
+
+        cp(ShieldingCondition, "shielding_condition_id", exp_row.get("shielding_condition_id"))
+        cp(Result, "result_id", exp_row.get("result_id"))
+        cp(Observation, "observation_id", exp_row.get("observation_id"))
+        cp(File, "file_id", exp_row.get("file_id"))
+    finally:
+        main_db.close()
+
+
+@router.post("/{project_id}/sync-from-main")
+def sync_project_from_main(project_id: str):
+    """Fill records missing in the project DB from the main DB (existing rows are not overwritten)."""
+    db = _project_session(project_id)
+    try:
+        exps = db.query(Experiment).all()
+        for exp in exps:
+            _copy_related_from_main(db, _row(exp))
+        db.commit()
+        return {"message": "Synced", "experiments": len(exps)}
     finally:
         db.close()
 
@@ -434,6 +542,7 @@ def update_project_experiment(
             raise HTTPException(404, "Experiment not found")
         payload = req.model_dump()
         payload["project_id"] = project_id  # always stamp
+        _copy_related_from_main(db, payload)
         for k, v in payload.items():
             setattr(exp, k, v)
         db.commit()
@@ -612,15 +721,28 @@ def merge_project(project_id: str, body: dict = Body(default={})):
                 else:
                     existing = main_db.get(model, str(pk_val))
                 if existing:
-                    # Overwrite only if explicitly requested (experiment table only)
-                    if model is Experiment and str(pk_val) in overwrite_ids:
-                        filtered = {k: v for k, v in row.items() if k in col_names}
-                        filtered["project_id"] = project_id
-                        for k, v in filtered.items():
-                            setattr(existing, k, v)
-                        updated += 1
-                    else:
+                    filtered = {k: v for k, v in row.items() if k in col_names}
+                    if model is Experiment:
+                        # Experiments are overwritten only if explicitly requested
+                        if str(pk_val) in overwrite_ids:
+                            filtered["project_id"] = project_id
+                            for k, v in filtered.items():
+                                setattr(existing, k, v)
+                            updated += 1
+                        else:
+                            skipped += 1
+                    elif model.__tablename__ == "column_def":
                         skipped += 1
+                    else:
+                        changed = False
+                        for k, v in filtered.items():
+                            if getattr(existing, k) != v:
+                                setattr(existing, k, v)
+                                changed = True
+                        if changed:
+                            updated += 1
+                        else:
+                            skipped += 1
                     continue
                 filtered = {k: v for k, v in row.items() if k in col_names}
                 if model is Experiment:
@@ -649,10 +771,7 @@ def merge_project(project_id: str, body: dict = Body(default={})):
 
 @router.get("/{project_id}/experiments/{experiment_id}/deep")
 def get_experiment_deep(project_id: str, experiment_id: str):
-    """Return the full nested object tree for an experiment, fetching each
-    referenced record from the *main* database."""
-    import sqlite3 as _sqlite3
-
+    """Return the full nested object tree for an experiment from the project DB only."""
     manifest = _load_manifest()
     if project_id not in manifest:
         raise HTTPException(404, f"Project '{project_id}' not found")
@@ -667,7 +786,6 @@ def get_experiment_deep(project_id: str, experiment_id: str):
     finally:
         proj_db.close()
 
-    from backend.database import SessionLocal
     from backend.models import (
         GalvanoSystem, Ftheta, Optics, LaserDevice, LaserBeam, Doe,
         WeldingCondition, TrajectorySet, MainTrajectory, LineParameter,
@@ -678,31 +796,23 @@ def get_experiment_deep(project_id: str, experiment_id: str):
 
     # Open project DB again for record lookups
     proj_db2 = _project_session(project_id)
-    main_db = SessionLocal()
     try:
         def fetch(model, pk_val):
-            """Fetch from project DB first, fall back to main DB."""
             if not pk_val:
                 return None
             obj = proj_db2.get(model, pk_val)
-            if obj is None:
-                obj = main_db.get(model, pk_val)
             return {c.name: getattr(obj, c.name) for c in obj.__table__.columns} if obj else None
 
         def fetch_laser_beams(lb_id):
             if not lb_id:
                 return []
             rows = proj_db2.query(LaserBeam).filter(LaserBeam.laser_beam_id == lb_id).all()
-            if not rows:
-                rows = main_db.query(LaserBeam).filter(LaserBeam.laser_beam_id == lb_id).all()
             return [{c.name: getattr(r, c.name) for c in r.__table__.columns} for r in rows]
 
         def fetch_optics_group(optics_group_id):
             if not optics_group_id:
                 return []
             rows = proj_db2.query(Optics).filter(Optics.optics_id == optics_group_id).all()
-            if not rows:
-                rows = main_db.query(Optics).filter(Optics.optics_id == optics_group_id).all()
             result = []
             for o in rows:
                 od = {c.name: getattr(o, c.name) for c in o.__table__.columns}
@@ -742,10 +852,7 @@ def get_experiment_deep(project_id: str, experiment_id: str):
             rows_proj = proj_db2.query(ExperimentMaterial).filter(
                 ExperimentMaterial.experiment_material_id == em_id
             ).all()
-            rows_main = main_db.query(ExperimentMaterial).filter(
-                ExperimentMaterial.experiment_material_id == em_id
-            ).all() if not rows_proj else []
-            for em_row in (rows_proj or rows_main):
+            for em_row in rows_proj:
                 em_data = {c.name: getattr(em_row, c.name) for c in em_row.__table__.columns}
                 ms = fetch(MaterialState, em_data.get("material_state_id"))
                 if ms:
@@ -775,7 +882,6 @@ def get_experiment_deep(project_id: str, experiment_id: str):
         }
     finally:
         proj_db2.close()
-        main_db.close()
 
 
 @router.post("/{project_id}/records/{table_name}")
@@ -831,6 +937,11 @@ def _v(val) -> str:
     if val is None:
         return ""
     return str(val)
+
+
+def _is_blank_report_value(val) -> bool:
+    """Return true for values that should not create an empty report column."""
+    return val is None or (isinstance(val, str) and not val.strip())
 
 
 def _md_table(rows: list[dict], skip_keys: set[str] | None = None) -> str:
@@ -891,7 +1002,6 @@ def _is_hidden_report_field(raw_key: str, hidden_set: set[str]) -> bool:
 
 def _collect_report_sections(project_id: str):
     """Return (exp_rows, all_sections) for use by /report/fields and /report/md."""
-    from backend.database import SessionLocal
     from backend.models import (
         GalvanoSystem, Ftheta, Optics, LaserDevice, LaserBeam, Doe,
         WeldingCondition, TrajectorySet, MainTrajectory, LineParameter,
@@ -908,7 +1018,6 @@ def _collect_report_sections(project_id: str):
         proj_db.close()
 
     proj_db2 = _project_session(project_id)
-    main_db = SessionLocal()
     try:
         def fetch(model, pk_val):
             if not pk_val:
@@ -916,30 +1025,22 @@ def _collect_report_sections(project_id: str):
             pk_cols = list(model.__table__.primary_key.columns)
             if len(pk_cols) == 1:
                 obj = proj_db2.get(model, pk_val)
-                if obj is None:
-                    obj = main_db.get(model, pk_val)
             else:
                 # Composite PK: filter by first PK column
                 id_col = getattr(model, pk_cols[0].name)
                 obj = proj_db2.query(model).filter(id_col == pk_val).first()
-                if obj is None:
-                    obj = main_db.query(model).filter(id_col == pk_val).first()
             return {c.name: getattr(obj, c.name) for c in obj.__table__.columns} if obj else None
 
         def fetch_laser_beams(lb_id):
             if not lb_id:
                 return []
             rows = proj_db2.query(LaserBeam).filter(LaserBeam.laser_beam_id == lb_id).all()
-            if not rows:
-                rows = main_db.query(LaserBeam).filter(LaserBeam.laser_beam_id == lb_id).all()
             return [{c.name: getattr(r, c.name) for c in r.__table__.columns} for r in rows]
 
         def fetch_optics_rows(optics_id):
             if not optics_id:
                 return []
             rows = proj_db2.query(Optics).filter(Optics.optics_id == optics_id).all()
-            if not rows:
-                rows = main_db.query(Optics).filter(Optics.optics_id == optics_id).all()
             result = []
             for o in rows:
                 od = {c.name: getattr(o, c.name) for c in o.__table__.columns}
@@ -1031,10 +1132,6 @@ def _collect_report_sections(project_id: str):
                 em_rows = proj_db2.query(ExperimentMaterial).filter(
                     ExperimentMaterial.experiment_material_id == em_id
                 ).all()
-                if not em_rows:
-                    em_rows = main_db.query(ExperimentMaterial).filter(
-                        ExperimentMaterial.experiment_material_id == em_id
-                    ).all()
 
             for ei, em_row in enumerate(em_rows, 1):
                 em_obj = {c.name: getattr(em_row, c.name) for c in em_row.__table__.columns}
@@ -1065,7 +1162,6 @@ def _collect_report_sections(project_id: str):
         return exp_rows, all_sections
     finally:
         proj_db2.close()
-        main_db.close()
 
 
 @router.get("/{project_id}/report/fields")
@@ -1106,11 +1202,21 @@ def get_report_config(project_id: str):
         layout_mode = rc.layout_mode if rc and rc.layout_mode else "sectioned"
         chart_columns = int(rc.chart_columns) if rc and rc.chart_columns else 2
         chart_width = int(rc.chart_width) if rc and rc.chart_width else 640
+        chart_grouping = rc.chart_grouping if rc and rc.chart_grouping else "same_experiment_only"
+        if chart_grouping == "fill_grid":
+            chart_grouping = "chart_priority"
+        optical_fields = json.loads(rc.optical_fields) if rc and rc.optical_fields is not None else None
+        experiment_fields = json.loads(rc.experiment_fields) if rc and rc.experiment_fields is not None else None
+        ai_discussion_enabled = bool(rc.ai_discussion_enabled) if rc else False
         return {
             "hidden_fields": hidden,
             "layout_mode": layout_mode,
             "chart_columns": chart_columns,
             "chart_width": chart_width,
+            "chart_grouping": chart_grouping,
+            "optical_fields": optical_fields,
+            "experiment_fields": experiment_fields,
+            "ai_discussion_enabled": ai_discussion_enabled,
         }
     finally:
         db.close()
@@ -1136,6 +1242,18 @@ def put_report_config(project_id: str, body: dict = Body(...)):
         raise HTTPException(400, "chart_columns must be between 1 and 6")
     if chart_width < 120 or chart_width > 3000:
         raise HTTPException(400, "chart_width must be between 120 and 3000")
+    chart_grouping = body.get("chart_grouping", "same_experiment_only")
+    if chart_grouping == "fill_grid":
+        chart_grouping = "chart_priority"
+    if chart_grouping not in {"same_experiment_only", "same_experiment", "chart_priority"}:
+        raise HTTPException(400, "Invalid chart_grouping")
+    optical_fields = body.get("optical_fields")
+    experiment_fields = body.get("experiment_fields")
+    if optical_fields is not None and not isinstance(optical_fields, list):
+        raise HTTPException(400, "optical_fields must be a list")
+    if experiment_fields is not None and not isinstance(experiment_fields, list):
+        raise HTTPException(400, "experiment_fields must be a list")
+    ai_discussion_enabled = bool(body.get("ai_discussion_enabled", False))
     db = SettingsSession()
     try:
         rc = db.get(RC, project_id)
@@ -1146,12 +1264,20 @@ def put_report_config(project_id: str, body: dict = Body(...)):
         rc.layout_mode = layout_mode
         rc.chart_columns = chart_columns
         rc.chart_width = chart_width
+        rc.chart_grouping = chart_grouping
+        rc.optical_fields = json.dumps(optical_fields, ensure_ascii=False) if optical_fields is not None else None
+        rc.experiment_fields = json.dumps(experiment_fields, ensure_ascii=False) if experiment_fields is not None else None
+        rc.ai_discussion_enabled = 1 if ai_discussion_enabled else 0
         db.commit()
         return {
             "hidden_fields": hidden,
             "layout_mode": layout_mode,
             "chart_columns": chart_columns,
             "chart_width": chart_width,
+            "chart_grouping": chart_grouping,
+            "optical_fields": optical_fields,
+            "experiment_fields": experiment_fields,
+            "ai_discussion_enabled": ai_discussion_enabled,
         }
     finally:
         db.close()
@@ -1176,6 +1302,8 @@ def export_project_report_md(project_id: str):
         rc = s_db.get(RC, project_id)
         hidden_set: set = set(json.loads(rc.hidden_fields) if rc and rc.hidden_fields else [])
         layout_mode = rc.layout_mode if rc and rc.layout_mode else "sectioned"
+        optical_fields = json.loads(rc.optical_fields) if rc and rc.optical_fields is not None else None
+        experiment_fields = json.loads(rc.experiment_fields) if rc and rc.experiment_fields is not None else None
     finally:
         s_db.close()
 
@@ -1193,12 +1321,17 @@ def export_project_report_md(project_id: str):
             return "10px", "3px 6px"
         return "11px", "4px 8px"
 
-    def _html_table(headers: list[str], rows: list[list[str]]) -> str:
+    def _html_table(headers: list[str], rows: list[list[str]], vertical_headers: bool = False) -> str:
         if not headers:
             return ""
         fz, pad = _table_metrics(len(headers))
+        header_style = (
+            f"border:1px solid #999;padding:{pad};text-align:left;white-space:normal;"
+            "word-break:break-word;"
+            + ("writing-mode:vertical-rl;text-orientation:mixed;height:150px;vertical-align:bottom;" if vertical_headers else "")
+        )
         head = "".join(
-            f'<th style="border:1px solid #999;padding:{pad};text-align:left;white-space:normal;word-break:break-word;">{html.escape(str(h))}</th>'
+            f'<th style="{header_style}">{html.escape(str(h))}</th>'
             for h in headers
         )
         body_rows = []
@@ -1227,6 +1360,7 @@ def export_project_report_md(project_id: str):
                     seen.add(k)
         # Filter out hidden fields
         all_keys = [k for k in all_keys if not _is_hidden_report_field(k, hidden_set)]
+        all_keys = [k for k in all_keys if any(not _is_blank_report_value(d.get(k)) for d in sec_exps)]
         if not all_keys:
             return "", ""
 
@@ -1245,7 +1379,7 @@ def export_project_report_md(project_id: str):
             var_rows = []
             for label, d in zip(exp_labels, sec_exps):
                 var_rows.append([label, *[_v(d.get(k)) for k in varying_keys]])
-            varying_md = _html_table(headers, var_rows) + "\n"
+            varying_md = _html_table(headers, var_rows, vertical_headers=True) + "\n"
 
         return common_md, varying_md
 
@@ -1257,6 +1391,8 @@ def export_project_report_md(project_id: str):
                 for k in d:
                     if _is_hidden_report_field(k, hidden_set) or k in seen:
                         continue
+                    if all(_is_blank_report_value(section_row.get(k)) for section_row in all_sections[sec]):
+                        continue
                     visible_keys.append(k)
                     seen.add(k)
         headers = ["Experiment ID", *visible_keys]
@@ -1266,12 +1402,58 @@ def export_project_report_md(project_id: str):
             for sec in _REPORT_SECTIONS:
                 merged.update(all_sections[sec][idx] or {})
             rows.append([label, *[_v(merged.get(k)) for k in visible_keys]])
-        return _html_table(headers, rows) + "\n"
+        return _html_table(headers, rows, vertical_headers=True) + "\n"
+
+    def _group_table_md(group_sections: list[str], selected_fields: list[str] | None = None) -> str:
+        columns: list[tuple[str, str, str]] = []
+        seen: set[str] = set()
+        selected = set(selected_fields) if selected_fields is not None else None
+        for sec in group_sections:
+            for section_row in all_sections.get(sec, []):
+                for key in section_row:
+                    display_key = f"{sec} / {key}"
+                    selection_key = f"{sec} / {_normalize_report_field_key(key)}"
+                    if selected is not None and selection_key not in selected:
+                        continue
+                    if display_key in seen:
+                        continue
+                    if all(_is_blank_report_value(row.get(key)) for row in all_sections.get(sec, [])):
+                        continue
+                    columns.append((display_key, sec, key))
+                    seen.add(display_key)
+        if not columns:
+            return "*(no data)*\n"
+
+        common_rows: list[list[str]] = []
+        varying_columns: list[tuple[str, str, str]] = []
+        for display_key, sec, key in columns:
+            section_rows = all_sections.get(sec, [])
+            values = [row.get(key) for row in section_rows]
+            if all(value == values[0] for value in values):
+                common_rows.append([display_key, _v(values[0])])
+            else:
+                varying_columns.append((display_key, sec, key))
+
+        result: list[str] = []
+        if common_rows:
+            result.append("#### Common values\n")
+            result.append(_html_table(["Parameter", "Value"], common_rows))
+        if varying_columns:
+            headers = ["Experiment ID", *[display_key for display_key, _, _ in varying_columns]]
+            rows: list[list[str]] = []
+            for label, idx in zip(exp_labels, range(len(exp_rows))):
+                rows.append([
+                    label,
+                    *[_v(all_sections[sec][idx].get(key)) for _, sec, key in varying_columns],
+                ])
+            result.append("#### Experiment comparison\n")
+            result.append(_html_table(headers, rows, vertical_headers=True))
+        return "\n".join(result) + "\n"
 
     lines: list = []
-    lines.append(f"# Project Report: {proj_name}")
+    lines.append(f"# {proj_name} - Experiment Report")
     lines.append(f"\nGenerated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    lines.append(f"\nTotal experiments: {n}\n")
+    lines.append(f"\n## Report Summary\n\n- Project: **{html.escape(str(proj_name))}**\n- Experiments: **{n}**\n- Layout: **{layout_mode}**\n")
     lines.append(
         "<style>"
         "@page{size:A4 landscape;margin:8mm;}"
@@ -1281,37 +1463,17 @@ def export_project_report_md(project_id: str):
     )
     lines.append("---\n")
 
-    # Experiment overview
-    lines.append("## 実験一覧\n")
-    overview_rows: list[list[str]] = []
-    for exp in exp_rows:
-        exp_id = exp.get("experiment_id") or "—"
-        remarks = exp.get("remarks") or "—"
-        overview_rows.append([str(exp_id), str(remarks)])
-    lines.append(_html_table(["Experiment ID", "Remarks"], overview_rows))
-    lines.append("\n---\n")
-
-    if layout_mode == "combined_by_experiment":
-        lines.append("## 実験別統合テーブル\n")
-        lines.append(_combined_table_md())
+    report_groups = [
+        ("## 光学構成", _REPORT_SECTIONS, optical_fields),
+        ("## 実験表", _REPORT_SECTIONS, experiment_fields),
+    ]
+    for title, sections, selected_fields in report_groups:
+        lines.append(f"{title}\n")
+        lines.append(_group_table_md(sections, selected_fields))
         lines.append("\n---\n")
-    else:
-        # One section block per section
-        for sec in _REPORT_SECTIONS:
-            sec_data = all_sections[sec]
-            if all(not d for d in sec_data):
-                continue
-            lines.append(f"## {sec}\n")
-            common_md, varying_md = _wide_tables(sec_data)
-            if common_md:
-                lines.append("### 共通項目\n")
-                lines.append(common_md)
-            if varying_md:
-                lines.append("### 実験別パラメータ\n")
-                lines.append(varying_md)
-            if not common_md and not varying_md:
-                lines.append("*(no data)*\n")
-            lines.append("\n---\n")
+
+    lines.append("## Analysis Figures\n")
+    lines.append("Figures generated from the selected analysis settings are appended below.\n")
 
     content = "\n".join(lines)
     filename = f"{proj_name}_report.md"
@@ -1321,6 +1483,57 @@ def export_project_report_md(project_id: str):
         media_type="text/markdown; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"},
     )
+
+
+@router.post("/{project_id}/report/discussion")
+def generate_project_report_discussion(project_id: str, body: dict = Body(...)):
+    """Generate final PX-AI discussion text for the project report."""
+    manifest = _load_manifest()
+    if project_id not in manifest:
+        raise HTTPException(404, f"Project '{project_id}' not found")
+
+    project_db = _project_session(project_id)
+    try:
+        exp_count = project_db.query(Experiment).count()
+    finally:
+        project_db.close()
+
+    proj_name = manifest[project_id].get("name", project_id)
+    charts = body.get("charts", [])
+    if not isinstance(charts, list):
+        charts = []
+    chart_lines = []
+    for chart in charts[:200]:
+        if not isinstance(chart, dict):
+            continue
+        section = str(chart.get("section") or "Analysis Figures")
+        title = str(chart.get("title") or "Untitled chart")
+        filename = str(chart.get("filename") or "")
+        chart_lines.append(f"- {section}: {title} ({filename})")
+    chart_summary = "\n".join(chart_lines) if chart_lines else "- グラフ情報なし"
+
+    prompt = (
+        "このSQLite DBはレーザー溶接実験プロジェクトのデータです。"
+        "DBをSELECTで参照し、技術レポート末尾に掲載する日本語の考察を作成してください。\n\n"
+        f"プロジェクト名: {proj_name}\n"
+        f"実験数: {exp_count}\n\n"
+        "レポートに含まれる分析グラフ一覧:\n"
+        f"{chart_summary}\n\n"
+        "以下を含めてください。\n"
+        "- 実験条件と結果の主な傾向\n"
+        "- 光学構成が共通または異なる場合に考えられる影響\n"
+        "- OCT深さ、溶込み、欠陥/貫通フラグなど結果項目から見える示唆\n"
+        "- グラフ一覧から分かる確認観点\n"
+        "- 追加確認が必要な点\n"
+        "- 次に試すべき実験案\n\n"
+        "注意: グラフ画像の画素そのものは読めません。DBの数値とグラフ名・対象実験から読み取れる範囲で、断定しすぎず簡潔に書いてください。"
+    )
+    try:
+        from backend.routers.chat import _ask_pxai
+        discussion = _ask_pxai(prompt, _db_path(project_id), history=[])
+    except Exception as exc:
+        discussion = f"PX-AIによる考察生成に失敗しました: {html.escape(str(exc))}"
+    return {"discussion": discussion.strip() or "考察を生成できませんでした。"}
 
 
 # ── Per-project settings (stored in project's own DB) ────────────────────────

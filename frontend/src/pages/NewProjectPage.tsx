@@ -21,12 +21,15 @@ import DownloadIcon from "@mui/icons-material/Download";
 import FolderOpenIcon from "@mui/icons-material/FolderOpen";
 import TableViewIcon from "@mui/icons-material/TableView";
 import TuneIcon from "@mui/icons-material/Tune";
+import VisibilityIcon from "@mui/icons-material/Visibility";
+import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
 import type { Project, ProjectExperiment } from "../api/projects";
 import { projectsApi } from "../api/projects";
 import { fetchExperiments, fetchExperimentProjects } from "../api/experiments";
 import type { Experiment, ExperimentDetail } from "../api/experiments";
 import AnalysisTab from "../components/experiments/AnalysisTab";
 import { settingsApi } from "../api/settings";
+import CsvExportDialog, { type CsvPreset } from "../components/common/CsvExportDialog";
 import ExpDeepEditDialog from "../components/projects/ExpDeepEditDialog";
 import MergeDiffDialog from "../components/projects/MergeDiffDialog";
 import type { ConflictItem } from "../components/projects/MergeDiffDialog";
@@ -39,6 +42,18 @@ import {
   FILTER_DEFAULT,
   matchDeep,
 } from "../utils/experimentFilter";
+
+const HIDDEN_PROJECT_NAMES_KEY = "new_project_hidden_project_ids";
+
+function loadHiddenProjectIds(): Set<string> {
+  try {
+    const stored = localStorage.getItem(HIDDEN_PROJECT_NAMES_KEY);
+    const ids: unknown = stored ? JSON.parse(stored) : [];
+    return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
 
 // ── 2-step Load by Name dialog ────────────────────────────────────────────────
 function LoadByNameDialog({ open, onClose, onSelect }: {
@@ -144,10 +159,11 @@ function LoadByNameDialog({ open, onClose, onSelect }: {
 }
 
 // ── From EXPERIMENT: create new project from selected experiments ─────────────
-function FromExperimentDialog({ open, onClose, onCreate }: {
+function FromExperimentDialog({ open, onClose, onCreate, hiddenProjectIds }: {
   open: boolean;
   onClose: () => void;
   onCreate: (projectId: string, name: string, exps: Experiment[]) => Promise<void>;
+  hiddenProjectIds: ReadonlySet<string>;
 }) {
   const [projects, setProjects]   = useState<{ project_id: string; project_name: string }[]>([]);
   const [loading, setLoading]     = useState(false);
@@ -192,7 +208,7 @@ function FromExperimentDialog({ open, onClose, onCreate }: {
                 onClick={() => handleSelect(p)}
               >
                 <ListItemText
-                  primary={p.project_name}
+                  primary={hiddenProjectIds.has(p.project_id) ? "Project name hidden" : p.project_name}
                   secondary={p.project_id}
                   slotProps={{ primary: { sx: { fontWeight: 500 } }, secondary: { sx: { fontFamily: "monospace", fontSize: 11 } } }}
                 />
@@ -210,10 +226,11 @@ function FromExperimentDialog({ open, onClose, onCreate }: {
 }
 
 // ── Load from Experiment DB by project name/ID ───────────────────────────────
-function LoadByProjectDialog({ open, onClose, onSelectAll }: {
+function LoadByProjectDialog({ open, onClose, onSelectAll, hiddenProjectIds }: {
   open: boolean;
   onClose: () => void;
   onSelectAll: (exps: Experiment[]) => void;
+  hiddenProjectIds: ReadonlySet<string>;
 }) {
   const [projects, setProjects] = useState<{ project_id: string; project_name: string }[]>([]);
   const [loading, setLoading] = useState(false);
@@ -277,7 +294,7 @@ function LoadByProjectDialog({ open, onClose, onSelectAll }: {
                 {projects.map(p => (
                   <ListItemButton key={p.project_id} divider onClick={() => handleSelectProj(p)}>
                     <ListItemText
-                      primary={p.project_name}
+                      primary={hiddenProjectIds.has(p.project_id) ? "Project name hidden" : p.project_name}
                       secondary={p.project_id}
                       slotProps={{ primary: { sx: { fontWeight: 500 } }, secondary: { sx: { fontFamily: "monospace", fontSize: 11 } } }}
                     />
@@ -298,7 +315,7 @@ function LoadByProjectDialog({ open, onClose, onSelectAll }: {
             </IconButton>
             Select Experiments
             <Typography variant="body2" color="text.secondary" sx={{ ml: 0.5 }}>
-              {selectedProj.project_name}
+              {hiddenProjectIds.has(selectedProj.project_id) ? "Project name hidden" : selectedProj.project_name}
             </Typography>
           </DialogTitle>
           <DialogContent dividers sx={{ p: 0, maxHeight: 400 }}>
@@ -378,11 +395,12 @@ const EMPTY_EXP: Partial<ProjectExperiment> = {
 interface CopyDialogProps {
   open: boolean;
   currentProjectId: string;
+  hiddenProjectIds: ReadonlySet<string>;
   onClose: () => void;
   onCopyMain: (exp: Experiment) => void;
   onCopyProject: (exp: ProjectExperiment) => void;
 }
-function CopySourceDialog({ open, currentProjectId, onClose, onCopyMain, onCopyProject }: CopyDialogProps) {
+function CopySourceDialog({ open, currentProjectId, hiddenProjectIds, onClose, onCopyMain, onCopyProject }: CopyDialogProps) {
   const [tab, setTab] = useState<0 | 1>(0);
   const [search, setSearch] = useState("");
 
@@ -503,7 +521,7 @@ function CopySourceDialog({ open, currentProjectId, onClose, onCopyMain, onCopyP
                         variant={srcProjectId === p.project_id ? "contained" : "outlined"}
                         onClick={() => { setSrcProjectId(p.project_id); setSearch(""); }}
                       >
-                        {p.name} ({p.experiment_count}){p.project_id === currentProjectId ? " ★" : ""}
+                        {hiddenProjectIds.has(p.project_id) ? "Project name hidden" : p.name} ({p.experiment_count}){p.project_id === currentProjectId ? " ★" : ""}
                       </Button>
                     ))}
                   </Box>
@@ -567,8 +585,18 @@ function ReportSettingsDialog({ open, projectId, onClose }: ReportSettingsDialog
   const [layoutMode, setLayoutMode] = useState<"sectioned" | "combined_by_experiment">("sectioned");
   const [chartColumns, setChartColumns] = useState(2);
   const [chartWidth, setChartWidth] = useState(640);
+  const [chartGrouping, setChartGrouping] = useState<"same_experiment_only" | "same_experiment" | "chart_priority">("same_experiment_only");
+  const [opticalFields, setOpticalFields] = useState<Set<string>>(new Set());
+  const [experimentTableFields, setExperimentTableFields] = useState<Set<string>>(new Set());
+  const [aiDiscussionEnabled, setAiDiscussionEnabled] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [reportAvailableColumns, setReportAvailableColumns] = useState<string[]>([]);
+  const [reportColumns, setReportColumns] = useState<string[]>([]);
+  const [reportColumnOpen, setReportColumnOpen] = useState(false);
+  const fieldKey = (section: string, field: string) => `${section} / ${field}`;
+  const opticalDefaultSections = new Set(["Galvano System", "Ftheta", "Optics"]);
+  const experimentDefaultSections = new Set(["Welding Condition", "Trajectory", "Shielding Condition", "Experiment Material", "Result", "Observation"]);
 
   useEffect(() => {
     if (!open || !projectId) return;
@@ -576,12 +604,28 @@ function ReportSettingsDialog({ open, projectId, onClose }: ReportSettingsDialog
     Promise.all([
       projectsApi.reportFields(projectId),
       projectsApi.getReportConfig(projectId),
-    ]).then(([fieldsRes, configRes]) => {
+      projectsApi.exportColumns(projectId),
+      projectsApi.getSetting(projectId, "csv_export_selected_columns"),
+    ]).then(([fieldsRes, configRes, columnsRes, selectionRes]) => {
       setSections(fieldsRes.data);
       setHidden(new Set(configRes.data.hidden_fields));
       setLayoutMode(configRes.data.layout_mode ?? "sectioned");
       setChartColumns(configRes.data.chart_columns ?? 2);
       setChartWidth(configRes.data.chart_width ?? 640);
+      setChartGrouping(configRes.data.chart_grouping ?? "same_experiment_only");
+      const allKeys = fieldsRes.data.flatMap(({ section, fields }) => fields.map(field => fieldKey(section, field)));
+      const defaultOptical = fieldsRes.data
+        .filter(({ section }) => opticalDefaultSections.has(section))
+        .flatMap(({ section, fields }) => fields.map(field => fieldKey(section, field)));
+      const defaultExperiment = fieldsRes.data
+        .filter(({ section }) => experimentDefaultSections.has(section))
+        .flatMap(({ section, fields }) => fields.map(field => fieldKey(section, field)));
+      setOpticalFields(new Set((configRes.data.optical_fields ?? defaultOptical).filter(key => allKeys.includes(key))));
+      setExperimentTableFields(new Set((configRes.data.experiment_fields ?? defaultExperiment).filter(key => allKeys.includes(key))));
+      setAiDiscussionEnabled(configRes.data.ai_discussion_enabled ?? false);
+      setReportAvailableColumns(columnsRes.data.columns);
+      const saved = selectionRes.data.value ? JSON.parse(selectionRes.data.value) : columnsRes.data.columns;
+      setReportColumns(columnsRes.data.columns.filter(column => saved.includes(column)));
     }).finally(() => setLoading(false));
   }, [open, projectId]);
 
@@ -611,6 +655,10 @@ function ReportSettingsDialog({ open, projectId, onClose }: ReportSettingsDialog
         layout_mode: layoutMode,
         chart_columns: Math.max(1, Math.min(6, Number.isFinite(chartColumns) ? chartColumns : 2)),
         chart_width: Math.max(120, Math.min(3000, Number.isFinite(chartWidth) ? chartWidth : 640)),
+        chart_grouping: chartGrouping,
+        optical_fields: Array.from(opticalFields),
+        experiment_fields: Array.from(experimentTableFields),
+        ai_discussion_enabled: aiDiscussionEnabled,
       });
       onClose();
     } finally {
@@ -627,6 +675,9 @@ function ReportSettingsDialog({ open, projectId, onClose }: ReportSettingsDialog
         ) : (
           <>
             <Box sx={{ px: 3, py: 2, borderBottom: 1, borderColor: "divider", bgcolor: "background.default" }}>
+              <Button size="small" variant="outlined" onClick={() => setReportColumnOpen(true)}>
+                Select report and CSV fields ({reportColumns.length})
+              </Button>
               <FormControl fullWidth>
                 <FormLabel sx={{ mb: 1, fontSize: 14, fontWeight: 600, color: "text.primary" }}>Table Layout</FormLabel>
                 <RadioGroup value={layoutMode} onChange={(e) => setLayoutMode(e.target.value as "sectioned" | "combined_by_experiment") }>
@@ -639,7 +690,7 @@ function ReportSettingsDialog({ open, projectId, onClose }: ReportSettingsDialog
                   size="small"
                   label="Charts per row"
                   type="number"
-                  inputProps={{ min: 1, max: 6 }}
+                  slotProps={{ htmlInput: { min: 1, max: 6 } }}
                   value={chartColumns}
                   onChange={(e) => setChartColumns(Number(e.target.value || 2))}
                   helperText="1-6"
@@ -648,19 +699,63 @@ function ReportSettingsDialog({ open, projectId, onClose }: ReportSettingsDialog
                   size="small"
                   label="Chart width (px)"
                   type="number"
-                  inputProps={{ min: 120, max: 3000 }}
+                  slotProps={{ htmlInput: { min: 120, max: 3000 } }}
                   value={chartWidth}
                   onChange={(e) => setChartWidth(Number(e.target.value || 640))}
                   helperText="Image render width"
                 />
               </Box>
+              <FormControl fullWidth sx={{ mt: 1.25 }}>
+                <FormLabel sx={{ mb: 0.5, fontSize: 14, fontWeight: 600, color: "text.primary" }}>Chart column grouping</FormLabel>
+                <RadioGroup value={chartGrouping} onChange={(e) => setChartGrouping(e.target.value as "same_experiment_only" | "same_experiment" | "chart_priority")}>
+                  <FormControlLabel value="same_experiment_only" control={<Radio size="small" />} label="Same experiment ID only" />
+                  <FormControlLabel value="same_experiment" control={<Radio size="small" />} label="Prioritize same experiment ID" />
+                  <FormControlLabel value="chart_priority" control={<Radio size="small" />} label="Prioritize chart item" />
+                </RadioGroup>
+              </FormControl>
+              <FormControlLabel
+                control={<Checkbox checked={aiDiscussionEnabled} onChange={(e) => setAiDiscussionEnabled(e.target.checked)} size="small" />}
+                label="Append PX-AI discussion"
+                sx={{ mt: 0.5 }}
+              />
               <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
                 role項目は1つ選ぶと、同じrole系の複数行に自動適用されます。
               </Typography>
             </Box>
-            {sections.map(({ section, fields }) => {
-              const allChecked = fields.every(f => !hidden.has(f));
-              const someChecked = fields.some(f => !hidden.has(f));
+            {[
+              { title: "光学構成", selected: opticalFields, setSelected: setOpticalFields },
+              { title: "実験表", selected: experimentTableFields, setSelected: setExperimentTableFields },
+            ].map(group => {
+              const allKeys = sections.flatMap(({ section, fields }) => fields.map(field => fieldKey(section, field)));
+              const allChecked = allKeys.length > 0 && allKeys.every(key => group.selected.has(key));
+              const someChecked = allKeys.some(key => group.selected.has(key));
+              const toggleAll = () => group.setSelected(allChecked ? new Set() : new Set(allKeys));
+              const toggleOne = (key: string) => group.setSelected(prev => {
+                const next = new Set(prev);
+                if (next.has(key)) next.delete(key); else next.add(key);
+                return next;
+              });
+              return (
+                <Box key={group.title} sx={{ borderBottom: 1, borderColor: "divider" }}>
+                  <Box sx={{ px: 3, pt: 1.25, pb: 0.5, bgcolor: "grey.50", display: "flex", alignItems: "center", gap: 1 }}>
+                    <FormControlLabel
+                      control={<Checkbox checked={allChecked} indeterminate={!allChecked && someChecked} onChange={toggleAll} size="small" />}
+                      label={<Typography sx={{ fontWeight: 700, fontSize: 14 }}>{group.title}</Typography>}
+                    />
+                    <Typography variant="caption" color="text.secondary" sx={{ ml: "auto" }}>
+                      {allKeys.filter(key => group.selected.has(key)).length} / {allKeys.length}
+                    </Typography>
+                  </Box>
+                  {sections.map(({ section, fields }) => {
+                    const sectionKeys = fields.map(field => fieldKey(section, field));
+                    const sectionAllChecked = sectionKeys.length > 0 && sectionKeys.every(key => group.selected.has(key));
+                    const sectionSomeChecked = sectionKeys.some(key => group.selected.has(key));
+                    const toggleSectionForGroup = () => group.setSelected(prev => {
+                      const next = new Set(prev);
+                      if (sectionAllChecked) sectionKeys.forEach(key => next.delete(key));
+                      else sectionKeys.forEach(key => next.add(key));
+                      return next;
+                    });
               return (
                 <Accordion key={section} disableGutters defaultExpanded
                   sx={{ "&:before": { display: "none" }, borderBottom: 1, borderColor: "divider" }}>
@@ -669,9 +764,9 @@ function ReportSettingsDialog({ open, projectId, onClose }: ReportSettingsDialog
                       onClick={(e) => e.stopPropagation()}
                       control={
                         <Checkbox
-                          checked={allChecked}
-                          indeterminate={!allChecked && someChecked}
-                          onChange={() => toggleSection(fields)}
+                          checked={sectionAllChecked}
+                          indeterminate={!sectionAllChecked && sectionSomeChecked}
+                          onChange={toggleSectionForGroup}
                           size="small"
                         />
                       }
@@ -679,22 +774,27 @@ function ReportSettingsDialog({ open, projectId, onClose }: ReportSettingsDialog
                       sx={{ mr: 0 }}
                     />
                     <Typography variant="caption" color="text.secondary" sx={{ ml: "auto", mr: 1 }}>
-                      {fields.filter(f => !hidden.has(f)).length} / {fields.length}
+                      {sectionKeys.filter(key => group.selected.has(key)).length} / {fields.length}
                     </Typography>
                   </AccordionSummary>
                   <AccordionDetails sx={{ pt: 0, pb: 1, pl: 4 }}>
                     <FormGroup>
-                      {fields.map(f => (
+                      {fields.map(f => {
+                        const key = fieldKey(section, f);
+                        return (
                         <FormControlLabel
-                          key={f}
-                          control={<Checkbox checked={!hidden.has(f)} onChange={() => toggleField(f)} size="small" />}
+                          key={key}
+                          control={<Checkbox checked={group.selected.has(key)} onChange={() => toggleOne(key)} size="small" />}
                           label={<Typography sx={{ fontSize: 12, fontFamily: "monospace" }}>{f}</Typography>}
                           sx={{ mb: 0, height: 28 }}
                         />
-                      ))}
+                      );})}
                     </FormGroup>
                   </AccordionDetails>
                 </Accordion>
+              );
+                  })}
+                </Box>
               );
             })}
           </>
@@ -706,6 +806,29 @@ function ReportSettingsDialog({ open, projectId, onClose }: ReportSettingsDialog
           {saving ? <CircularProgress size={18} /> : "Save"}
         </Button>
       </DialogActions>
+      <CsvExportDialog
+        open={reportColumnOpen}
+        columns={reportAvailableColumns}
+        initialSelected={reportColumns}
+        title="Report and CSV field selection"
+        actionLabel="Apply"
+        onClose={() => setReportColumnOpen(false)}
+        onDownload={async (columns) => {
+          await projectsApi.setSetting(projectId, "csv_export_selected_columns", JSON.stringify(columns));
+          setReportColumns(columns);
+          setReportColumnOpen(false);
+        }}
+        loadCommonPresets={async () => {
+          const { data } = await settingsApi.get("csv_export_common_presets");
+          try { return data.value ? JSON.parse(data.value) : []; } catch { return []; }
+        }}
+        saveCommonPresets={async (presets) => settingsApi.set("csv_export_common_presets", JSON.stringify(presets))}
+        loadProjectPresets={async () => {
+          const { data } = await projectsApi.getSetting(projectId, "csv_export_project_presets");
+          try { return data.value ? JSON.parse(data.value) : []; } catch { return []; }
+        }}
+        saveProjectPresets={async (presets) => projectsApi.setSetting(projectId, "csv_export_project_presets", JSON.stringify(presets))}
+      />
     </Dialog>
   );
 }
@@ -754,8 +877,26 @@ function parseCandidates(raw: unknown): Candidate[] {
 // ── Main page ─────────────────────────────────────────────────────────────────
 export default function NewProjectPage() {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [hiddenProjectIds, setHiddenProjectIds] = useState<Set<string>>(loadHiddenProjectIds);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [experiments, setExperiments] = useState<ProjectExperiment[]>([]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HIDDEN_PROJECT_NAMES_KEY, JSON.stringify([...hiddenProjectIds]));
+    } catch {
+      // Privacy setting remains active for this page session if storage is unavailable.
+    }
+  }, [hiddenProjectIds]);
+
+  const toggleProjectName = (projectId: string) => {
+    setHiddenProjectIds(previous => {
+      const next = new Set(previous);
+      if (next.has(projectId)) next.delete(projectId);
+      else next.add(projectId);
+      return next;
+    });
+  };
 
   // Dialogs
   const [newProjName, setNewProjName] = useState("");
@@ -779,6 +920,9 @@ export default function NewProjectPage() {
 
   const [showDeleteProj, setShowDeleteProj] = useState(false);
   const [importingProj, setImportingProj] = useState(false);
+  const [projectExportOpen, setProjectExportOpen] = useState(false);
+  const [projectExportColumns, setProjectExportColumns] = useState<string[]>([]);
+  const [selectedProjectExportColumns, setSelectedProjectExportColumns] = useState<string[]>([]);
 
   const [toast, setToast] = useState<{ msg: string; sev: "success" | "error" } | null>(null);
 
@@ -798,6 +942,9 @@ export default function NewProjectPage() {
 
   const [subTab, setSubTab] = useState<number>(0);
   const [triggerBatchReport, setTriggerBatchReport] = useState(false);
+  const [reportExportDirHandle, setReportExportDirHandle] = useState<any>(null);
+  const [reportRequestId, setReportRequestId] = useState(0);
+  const [reportGenerating, setReportGenerating] = useState(false);
 
   // Dynamic panel top: align with TableContainer top
   const tableContainerRef = useRef<HTMLDivElement>(null);
@@ -923,6 +1070,45 @@ export default function NewProjectPage() {
 
   const selected = projects.find((p) => p.project_id === selectedId);
 
+  const openProjectExport = async () => {
+    if (!selectedId) return;
+    const { data } = await projectsApi.exportColumns(selectedId);
+    setProjectExportColumns(data.columns);
+    setSelectedProjectExportColumns(data.columns);
+    setProjectExportOpen(true);
+  };
+
+  const downloadProjectExport = async (columns: string[] = selectedProjectExportColumns) => {
+    if (!selectedId) return;
+    const { data } = await projectsApi.exportCsv(selectedId, columns);
+    const url = URL.createObjectURL(new Blob([data], { type: "text/csv;charset=utf-8;" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "project_experiments_export.csv";
+    link.click();
+    URL.revokeObjectURL(url);
+    setProjectExportOpen(false);
+  };
+
+  const loadCommonPresets = async (): Promise<CsvPreset[]> => {
+    const { data } = await settingsApi.get("csv_export_common_presets");
+    try { return data.value ? JSON.parse(data.value) : []; } catch { return []; }
+  };
+
+  const saveCommonPresets = async (presets: CsvPreset[]) => {
+    await settingsApi.set("csv_export_common_presets", JSON.stringify(presets));
+  };
+
+  const loadProjectPresets = async (): Promise<CsvPreset[]> => {
+    if (!selectedId) return [];
+    const { data } = await projectsApi.getSetting(selectedId, "csv_export_project_presets");
+    try { return data.value ? JSON.parse(data.value) : []; } catch { return []; }
+  };
+
+  const saveProjectPresets = async (presets: CsvPreset[]) => {
+    if (selectedId) await projectsApi.setSetting(selectedId, "csv_export_project_presets", JSON.stringify(presets));
+  };
+
   const colNames = useMemo(() => orderedCols.map((c) => c.column_name), [orderedCols]);
 
   const visibleExps = useMemo(() => {
@@ -986,6 +1172,7 @@ export default function NewProjectPage() {
   // ── Experiment actions ────────────────────────────────────────────────────
   const handleSaveExp = async (data: Partial<ProjectExperiment>) => {
     if (!selectedId) return;
+    const savedExpId = editingExp?.experiment_id;
     setSavingExp(true);
     try {
       if (editingExp?.experiment_id) {
@@ -996,12 +1183,53 @@ export default function NewProjectPage() {
       setShowExpForm(false);
       setEditingExp(null);
       await loadExperiments(selectedId);
+      if (savedExpId) {
+        if (selectedExpId === savedExpId) {
+          setDeepLoading(true);
+          try {
+            const detailRes = await projectsApi.getExperimentDeep(selectedId, savedExpId);
+            const detail = deepToDetail(detailRes.data);
+            setDeepDetail(detail);
+            setExpDetailCache((prev) => ({ ...prev, [savedExpId]: detail }));
+          } catch {
+            setDeepDetail(null);
+          } finally {
+            setDeepLoading(false);
+          }
+        } else {
+          setExpDetailCache((prev) => {
+            const next = { ...prev };
+            delete next[savedExpId];
+            return next;
+          });
+        }
+      }
       await loadProjects();
       setToast({ msg: "Experiment saved", sev: "success" });
     } catch {
       setToast({ msg: "Failed to save experiment", sev: "error" });
     } finally {
       setSavingExp(false);
+    }
+  };
+
+  const handleOctReceived = async () => {
+    if (!selectedId || !selectedExpId) return;
+    const projectId = selectedId;
+    const experimentId = selectedExpId;
+    await Promise.allSettled([loadExperiments(projectId), loadProjects()]);
+    try {
+      const res = await projectsApi.getExperimentDeep(projectId, experimentId);
+      const detail = deepToDetail(res.data);
+      setDeepDetail(detail);
+      setExpDetailCache((prev) => ({ ...prev, [experimentId]: detail }));
+    } catch {
+      setDeepDetail(null);
+      setExpDetailCache((prev) => {
+        const next = { ...prev };
+        delete next[experimentId];
+        return next;
+      });
     }
   };
 
@@ -1154,12 +1382,17 @@ export default function NewProjectPage() {
     }
   };
 
-  // ── Markdown report download ──────────────────────────────────────────────
+  // ── Markdown report generation ────────────────────────────────────────────
   const handleReportMd = async () => {
     if (!selectedId) return;
-    // Switch to Analysis tab and trigger batch report (charts + data tables)
+    setTriggerBatchReport(false);
+    setReportGenerating(true);
     setSubTab(1);
-    setTriggerBatchReport(true);
+    // The Analysis tab reuses the saved Choose Path directory, or downloads normally.
+    requestAnimationFrame(() => {
+      setReportRequestId((value) => value + 1);
+      setTriggerBatchReport(true);
+    });
   };
 
   // ── Helpers ───────────────────────────────────────────────────────────────
@@ -1207,14 +1440,14 @@ export default function NewProjectPage() {
         ) : (
           <List dense sx={{ overflowY: "auto", flexGrow: 1 }}>
             {projects.map((p) => (
-              <Box key={p.project_id} sx={{ borderBottom: 1, borderColor: "divider" }}>
+              <Box key={p.project_id} sx={{ borderBottom: 1, borderColor: "divider", display: "flex", alignItems: "center" }}>
                 <ListItemButton
                   selected={p.project_id === selectedId}
                   onClick={() => setSelectedId(prev => prev === p.project_id ? null : p.project_id)}
-                  sx={{ pr: 1 }}
+                  sx={{ pr: 0.5, flex: 1, minWidth: 0 }}
                 >
                   <ListItemText
-                    primary={p.name}
+                    primary={hiddenProjectIds.has(p.project_id) ? "Project name hidden" : p.name}
                     secondary={`${p.experiment_count} experiments · ${p.created_at.slice(0, 10)}`}
                     slotProps={{ primary: { noWrap: true, sx: { fontWeight: p.project_id === selectedId ? 600 : 400 } }, secondary: { sx: { fontSize: 11 } } }}
                   />
@@ -1227,6 +1460,12 @@ export default function NewProjectPage() {
                     }}
                   />
                 </ListItemButton>
+                <Tooltip title={hiddenProjectIds.has(p.project_id) ? "Show project name" : "Hide project name"}>
+                  <IconButton size="small" edge="end" aria-label={hiddenProjectIds.has(p.project_id) ? "Show project name" : "Hide project name"}
+                    onClick={() => toggleProjectName(p.project_id)} sx={{ mr: 0.5 }}>
+                    {hiddenProjectIds.has(p.project_id) ? <VisibilityOffIcon fontSize="small"/> : <VisibilityIcon fontSize="small"/>}
+                  </IconButton>
+                </Tooltip>
               </Box>
             ))}
           </List>
@@ -1245,7 +1484,9 @@ export default function NewProjectPage() {
             {/* Header */}
             <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 1.5 }}>
               <Box>
-                <Typography variant="h6">{selected.name}</Typography>
+                <Typography variant="h6">
+                  {hiddenProjectIds.has(selected.project_id) ? "Project name hidden" : selected.name}
+                </Typography>
                 <Typography variant="caption" color="text.secondary">
                   Created: {selected.created_at.slice(0, 19).replace("T", " ")} · {selected.experiment_count} experiments
                 </Typography>
@@ -1262,7 +1503,7 @@ export default function NewProjectPage() {
                 <Tooltip title="Export project experiments as CSV">
                   <IconButton
                     size="small"
-                    onClick={() => window.open(`http://localhost:8000${projectsApi.exportCsv(selectedId!)}`, "_blank")}
+                    onClick={openProjectExport}
                   >
                     <TableViewIcon fontSize="small" />
                   </IconButton>
@@ -1274,6 +1515,17 @@ export default function NewProjectPage() {
                 </Tooltip>
               </Box>
             </Box>
+
+            <CsvExportDialog
+              open={projectExportOpen}
+              columns={projectExportColumns}
+              onClose={() => setProjectExportOpen(false)}
+              onDownload={downloadProjectExport}
+              loadCommonPresets={loadCommonPresets}
+              saveCommonPresets={saveCommonPresets}
+              loadProjectPresets={loadProjectPresets}
+              saveProjectPresets={saveProjectPresets}
+            />
 
             {/* Action buttons */}
             <Box sx={{ display: "flex", gap: 1, mb: 1.5, flexWrap: "wrap" }}>
@@ -1299,13 +1551,16 @@ export default function NewProjectPage() {
                 variant="outlined" size="small" startIcon={<DescriptionIcon />}
                 onClick={handleReportMd} disabled={experiments.length === 0}
               >
-                Report (MD)
+                Generate MD
               </Button>
               <Tooltip title="Report display settings">
                 <span>
                   <IconButton
                     size="small"
-                    onClick={() => setShowReportSettings(true)}
+                    onClick={(event) => {
+                      event.currentTarget.blur();
+                      setShowReportSettings(true);
+                    }}
                     disabled={experiments.length === 0}
                   >
                     <TuneIcon fontSize="small" />
@@ -1325,7 +1580,7 @@ export default function NewProjectPage() {
             {/* Tabs: Experiment List | Analysis */}
             <Tabs
               value={subTab}
-              onChange={(_, v) => setSubTab(v)}
+              onChange={(_, v) => { if (!reportGenerating) setSubTab(v); }}
               sx={{ borderBottom: 1, borderColor: "divider", mb: 1, minHeight: 36 }}
               slotProps={{ indicator: { style: { height: 2 } } }}
             >
@@ -1338,7 +1593,9 @@ export default function NewProjectPage() {
                 key={selectedId ?? ""}
                 projectId={selectedId ?? undefined}
                 triggerBatchReport={triggerBatchReport}
-                onBatchReportDone={() => setTriggerBatchReport(false)}
+                reportRequestId={reportRequestId}
+                exportDirHandle={reportExportDirHandle}
+                onBatchReportDone={() => { setTriggerBatchReport(false); setReportGenerating(false); }}
               />
             )}
 
@@ -1402,7 +1659,7 @@ export default function NewProjectPage() {
                         <Tooltip title="Edit">
                           <IconButton
                               size="small"
-                              onClick={() => { setEditingExp(exp); setShowExpForm(true); }}
+                              onClick={() => { setEditingExp({ ...exp }); setShowExpForm(true); }}
                             >
                               <EditIcon fontSize="small" />
                             </IconButton>
@@ -1447,9 +1704,10 @@ export default function NewProjectPage() {
                       extraExpCols={orderedCols}
                       projectData={(deepDetail as any).project ?? undefined}
                       showOctButton={true}
+                      onOctReceived={() => { void handleOctReceived(); }}
                       onEdit={() => {
                         const exp = experiments.find(e => e.experiment_id === selectedExpId);
-                        if (exp) { setEditingExp(exp); setShowExpForm(true); }
+                        if (exp) { setEditingExp({ ...exp }); setShowExpForm(true); }
                       }}
                       onClose={() => { setSelectedExpId(null); setDeepDetail(null); }}
                     />
@@ -1504,9 +1762,10 @@ export default function NewProjectPage() {
       />
 
       {/* ── Copy dialog (Main or Project) ── */}
-      <CopySourceDialog
+            <CopySourceDialog
         open={showCopy}
         currentProjectId={selectedId ?? ""}
+              hiddenProjectIds={hiddenProjectIds}
         onClose={() => setShowCopy(false)}
         onCopyMain={handleCopyFromMain}
         onCopyProject={handleCopyFromProject}
@@ -1517,6 +1776,7 @@ export default function NewProjectPage() {
         open={showFromExperiment}
         onClose={() => setShowFromExperiment(false)}
         onCreate={handleCreateFromExperiments}
+        hiddenProjectIds={hiddenProjectIds}
       />
 
       {/* ── Load by Project dialog ── */}
@@ -1524,6 +1784,7 @@ export default function NewProjectPage() {
         open={showLoadByProject}
         onClose={() => setShowLoadByProject(false)}
         onSelectAll={handleCopyManyFromMain}
+        hiddenProjectIds={hiddenProjectIds}
       />
 
       {/* ── Load by Name dialog ── */}
@@ -1538,7 +1799,7 @@ export default function NewProjectPage() {
         <DialogTitle sx={{ color: "error.main" }}>Delete Project</DialogTitle>
         <DialogContent>
           <Typography>
-            Delete project <strong>"{selected?.name}"</strong>?
+            Delete project <strong>"{selected && hiddenProjectIds.has(selected.project_id) ? "Project name hidden" : selected?.name}"</strong>?
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
             The project database file (.db) will also be permanently deleted. This action cannot be undone.
@@ -1556,7 +1817,7 @@ export default function NewProjectPage() {
       {mergePreview && (
         <MergeDiffDialog
           open={showMergeDiff}
-          projectName={selected?.name ?? ""}
+          projectName={selected && hiddenProjectIds.has(selected.project_id) ? "Project name hidden" : selected?.name ?? ""}
           conflicts={mergePreview.conflicts}
           newCount={mergePreview.new_count}
           onCancel={() => setShowMergeDiff(false)}

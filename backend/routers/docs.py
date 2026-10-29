@@ -5,12 +5,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
-from backend.database import get_db
+from backend.database import DB_DIR, get_db
 from backend.models import ColumnDef
 
 router = APIRouter()
 
-_DOCS_DIR = os.path.normpath(os.path.join(__file__, "..", "..", "..", "docs"))
+_DOCS_DIR = os.path.join(DB_DIR, "docs")
 
 
 @router.get("/er_diagram_live", response_class=PlainTextResponse)
@@ -91,6 +91,7 @@ def er_diagram_live(db: Session = Depends(get_db)):
     content = "\n".join(lines)
 
     # Persist to docs/er_diagram.mmd so the static file stays in sync
+    os.makedirs(_DOCS_DIR, exist_ok=True)
     mmd_path = os.path.join(_DOCS_DIR, "er_diagram.mmd")
     with open(mmd_path, "w", encoding="utf-8") as f:
         f.write(content)

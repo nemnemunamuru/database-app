@@ -15,7 +15,7 @@ export default function ExperimentFilterBar({ filter, onChange, cols, loading }:
   const hasFilter = filter.value !== "" || filter.field !== "__all__";
 
   return (
-    <Box sx={{ display: "flex", gap: 1, alignItems: "center" }}>
+    <Box sx={{ display: "flex", gap: 1, alignItems: "center", flexWrap: "wrap" }}>
       <Select
         size="small"
         value={filter.field}

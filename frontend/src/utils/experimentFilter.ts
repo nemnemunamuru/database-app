@@ -18,6 +18,10 @@ export const FILTER_DEFAULT: FilterState = {
   mode: "contains",
 };
 
+export function hasActiveFilter(filter: FilterState): boolean {
+  return filter.value !== "";
+}
+
 /** Basic string comparison with the selected mode. */
 export function matchValue(haystack: string, needle: string, mode: FilterMode): boolean {
   if (!needle) return true;
@@ -67,7 +71,7 @@ export function matchFlat(
   filter: FilterState,
   colNames: string[],
 ): boolean {
-  if (!filter.value) return true;
+  if (!hasActiveFilter(filter)) return true;
   if (filter.field === "__all__") {
     return colNames.some((col) =>
       matchValue(String(row[col] ?? ""), filter.value, filter.mode),
@@ -75,23 +79,14 @@ export function matchFlat(
   }
   return matchValue(String(row[filter.field] ?? ""), filter.value, filter.mode);
 }
-
-/**
- * Match a row plus its (optionally loaded) detail object.
- *
- * - For "__all__": searches all flat columns THEN all flattened detail values.
- * - For a specific field: searches the flat column first; if not found there,
- *   searches the flattened detail for a key that is (or ends with) the field name.
- *
- * Returns true immediately on the first match found.
- */
+/** Match a row and its optionally loaded nested details. */
 export function matchDeep(
   row: Record<string, unknown>,
   detail: Record<string, unknown> | null,
   filter: FilterState,
   colNames: string[],
 ): boolean {
-  if (!filter.value) return true;
+  if (!hasActiveFilter(filter)) return true;
 
   // Try flat match first
   if (matchFlat(row, filter, colNames)) return true;
@@ -112,13 +107,10 @@ export function matchDeep(
   if (directVal !== undefined) {
     return matchValue(directVal, filter.value, filter.mode);
   }
-  // e.g., field = "material_name" matches key "galvano_system.material.material_name"
   const suffixKey = Object.keys(flat).find(
-    (k) => k === filter.field || k.endsWith(`.${filter.field}`),
+    (key) => key === filter.field || key.endsWith(`.${filter.field}`),
   );
-  if (suffixKey !== undefined) {
-    return matchValue(flat[suffixKey], filter.value, filter.mode);
-  }
-
-  return false;
+  return suffixKey !== undefined
+    ? matchValue(flat[suffixKey], filter.value, filter.mode)
+    : false;
 }

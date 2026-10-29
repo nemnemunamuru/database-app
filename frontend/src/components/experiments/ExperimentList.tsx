@@ -1,8 +1,7 @@
 ﻿import { useState, useEffect, useCallback } from "react";
 import {
-  Box, Button, Checkbox, CircularProgress,
-  Dialog, DialogActions, DialogContent, DialogTitle,
-  FormControlLabel, IconButton, InputAdornment, Paper, Table, TableBody,
+  Box, Button, CircularProgress,
+  IconButton, InputAdornment, Paper, Table, TableBody,
   TableCell, TableContainer, TableHead, TableRow,
   TextField, Tooltip, Typography,
 } from "@mui/material";
@@ -10,14 +9,17 @@ import SearchIcon from "@mui/icons-material/Search";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import DeleteIcon from "@mui/icons-material/Delete";
 import EditIcon from "@mui/icons-material/Edit";
+import TableViewIcon from "@mui/icons-material/TableView";
 import type { Experiment, ExperimentDetail } from "../../api/experiments";
 import {
   fetchExperiments, fetchExperimentDetail, deleteExperiment,
   cloneExperiment, fetchExperimentExportColumns, exportExperimentsCsv,
 } from "../../api/experiments";
 import { columnDefsTableApi } from "../../api/masters";
+import { settingsApi } from "../../api/settings";
 import type { Candidate } from "../masters/EntityCrud";
 import { DetailPanel } from "./ExperimentDetailPanel";
+import CsvExportDialog, { type CsvPreset } from "../common/CsvExportDialog";
 
 function parseCandidates(raw: any): Candidate[] {
   if (raw == null || raw === "") return [];
@@ -102,8 +104,25 @@ export default function ExperimentList({ onSelect, onAddNew, refresh }: Props) {
     }
   }, []);
 
+  const loadDetail = useCallback(async (experimentId: string) => {
+    setDetailLoading(true);
+    try {
+      const res = await fetchExperimentDetail(experimentId);
+      setDetail(res.data);
+    } finally {
+      setDetailLoading(false);
+    }
+  }, []);
+
+  const handleOctReceived = async () => {
+    const currentId = selectedId;
+    await load(search);
+    if (currentId) await loadDetail(currentId);
+  };
+
   useEffect(() => {
     load(search);
+    if (selectedId) loadDetail(selectedId);
   }, [refresh]);
 
   const handleRowClick = async (exp: Experiment) => {
@@ -114,13 +133,7 @@ export default function ExperimentList({ onSelect, onAddNew, refresh }: Props) {
     }
     setSelectedId(exp.experiment_id);
     setDetail(null);
-    setDetailLoading(true);
-    try {
-      const res = await fetchExperimentDetail(exp.experiment_id);
-      setDetail(res.data);
-    } finally {
-      setDetailLoading(false);
-    }
+    await loadDetail(exp.experiment_id);
   };
 
   const handleDelete = async (id: string) => {
@@ -139,16 +152,8 @@ export default function ExperimentList({ onSelect, onAddNew, refresh }: Props) {
   const showDetail  = detail !== null || detailLoading;
   const colSpanCount = 10 + customCols.length;
 
-  const toggleExportColumn = (key: string) => {
-    setSelectedExportColumns((prev) =>
-      prev.includes(key)
-        ? prev.filter((v) => v !== key)
-        : [...prev, key]
-    );
-  };
-
-  const handleExportCsv = async () => {
-    const res = await exportExperimentsCsv(selectedExportColumns);
+  const handleExportCsv = async (columns: string[] = selectedExportColumns) => {
+    const res = await exportExperimentsCsv(columns);
     const blob = new Blob([res.data], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -159,12 +164,25 @@ export default function ExperimentList({ onSelect, onAddNew, refresh }: Props) {
     setExportOpen(false);
   };
 
+  const loadCommonPresets = async (): Promise<CsvPreset[]> => {
+    const { data } = await settingsApi.get("csv_export_common_presets");
+    try { return data.value ? JSON.parse(data.value) : []; } catch { return []; }
+  };
+
+  const saveCommonPresets = async (presets: CsvPreset[]) => {
+    await settingsApi.set("csv_export_common_presets", JSON.stringify(presets));
+  };
+
   return (
     <Box sx={{ width: "100%" }}>
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 1.5 }}>
         <Typography variant="h6">Experiments (total: {total})</Typography>
         <Box sx={{ display: "flex", gap: 1 }}>
-          <Button variant="outlined" size="small" onClick={() => setExportOpen(true)}>CSV Export</Button>
+          <Tooltip title="Export experiments as CSV">
+            <IconButton size="small" onClick={() => setExportOpen(true)}>
+              <TableViewIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
           <Button variant="contained" size="small" onClick={onAddNew}>+ Add New</Button>
         </Box>
       </Box>
@@ -184,29 +202,14 @@ export default function ExperimentList({ onSelect, onAddNew, refresh }: Props) {
         sx={{ mb: 1.5, width: 260 }}
       />
 
-      <Dialog open={exportOpen} onClose={() => setExportOpen(false)} maxWidth="md" fullWidth>
-        <DialogTitle>CSV export column selection</DialogTitle>
-        <DialogContent>
-          <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 1, pt: 1 }}>
-            {exportColumns.map((key) => (
-              <FormControlLabel
-                key={key}
-                control={
-                  <Checkbox
-                    checked={selectedExportColumns.includes(key)}
-                    onChange={() => toggleExportColumn(key)}
-                  />
-                }
-                label={key}
-              />
-            ))}
-          </Box>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setExportOpen(false)}>Cancel</Button>
-          <Button variant="contained" onClick={handleExportCsv}>Download</Button>
-        </DialogActions>
-      </Dialog>
+      <CsvExportDialog
+        open={exportOpen}
+        columns={exportColumns}
+        onClose={() => setExportOpen(false)}
+        onDownload={handleExportCsv}
+        loadCommonPresets={loadCommonPresets}
+        saveCommonPresets={saveCommonPresets}
+      />
 
       {loading ? <CircularProgress /> : (
         <Box sx={{ display: "flex", gap: 1.5, alignItems: "flex-start", width: "100%" }}>
@@ -296,7 +299,8 @@ export default function ExperimentList({ onSelect, onAddNew, refresh }: Props) {
                 <DetailPanel
                   detail={detail}
                   candidatesMap={candidatesMap}
-                  onEdit={() => selectedExp && onSelect(selectedExp)}
+                  onOctReceived={() => { void handleOctReceived(); }}
+                  onEdit={() => selectedExp && onSelect({ ...selectedExp })}
                   onClose={() => { setSelectedId(null); setDetail(null); }}
                 />
               )}

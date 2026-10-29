@@ -166,6 +166,8 @@ interface CrudApi {
   create: (data: any) => Promise<any>;
   update: (id: string, data: any) => Promise<any>;
   remove: (id: string) => Promise<any>;
+  previewUnused?: () => Promise<{ data: { count: number; identity_column: string; ids: string[] } }>;
+  deleteUnused?: () => Promise<{ data: { deleted: number; identity_column: string; ids: string[] } }>;
 }
 
 interface Props {
@@ -479,6 +481,25 @@ export function EntityCrud({ title, fields, pkField, api, buildTree, onReorder, 
     load();
   };
 
+  const handleDeleteUnused = async () => {
+    if (!api.previewUnused || !api.deleteUnused) return;
+    const preview = await api.previewUnused();
+    const { count, identity_column: identityColumn, ids } = preview.data;
+    if (count === 0) {
+      alert("No unused IDs found.");
+      return;
+    }
+    const sample = ids.slice(0, 10).join("\n");
+    const suffix = count > 10 ? `\n...and ${count - 10} more` : "";
+    if (!confirm(`Delete ${count} unused ${identityColumn} value(s)?\n\n${sample}${suffix}`)) return;
+    const res = await api.deleteUnused();
+    alert(`Deleted ${res.data.deleted} unused ID(s).`);
+    setSelectedId(null);
+    setTreeNodes(null);
+    setCheckedIds(new Set());
+    load();
+  };
+
   const handleMoveRow = async (idx: number, dir: -1 | 1) => {
     const newItems = [...items];
     const swapIdx = idx + dir;
@@ -576,6 +597,11 @@ export function EntityCrud({ title, fields, pkField, api, buildTree, onReorder, 
           {checkedIds.size > 0 && (
             <Button size="small" variant="outlined" color="error" onClick={handleDeleteSelected}>
               Delete ({checkedIds.size})
+            </Button>
+          )}
+          {api.previewUnused && api.deleteUnused && (
+            <Button size="small" variant="outlined" color="warning" onClick={handleDeleteUnused}>
+              Delete unused
             </Button>
           )}
           <Button size="small" variant="contained" startIcon={<AddIcon />} onClick={openAdd}>Add</Button>

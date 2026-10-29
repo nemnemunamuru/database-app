@@ -19,6 +19,8 @@ const crud = (prefix: string) => ({
   create: (data: any) => api.post<any>(`/api/masters/${prefix}`, data),
   update: (id: string, data: any) => api.put<any>(`/api/masters/${prefix}/${id}`, data),
   remove: (id: string) => api.delete(`/api/masters/${prefix}/${id}`),
+  previewUnused: () => api.get<{ count: number; identity_column: string; ids: string[] }>(`/api/masters/unused/${prefix}/preview`),
+  deleteUnused: () => api.delete<{ deleted: number; identity_column: string; ids: string[] }>(`/api/masters/unused/${prefix}`),
 });
 
 export const materialsApi         = crud("materials");

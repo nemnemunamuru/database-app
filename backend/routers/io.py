@@ -347,7 +347,10 @@ async def merge_db(file: UploadFile = FastAPIFile(...), db: Session = Depends(ge
 
 
 # ── Log/CSV file reader ────────────────────────────────────────────────────────
-_DATA_DIR = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
+_DATA_DIR = os.path.abspath(
+    os.environ.get("LASER_EXPERIMENT_FILES_DIR")
+    or os.path.join(os.path.dirname(__file__), "..", "..", "data")
+)
 
 @router.get("/log-file/{filename:path}")
 def read_log_file(filename: str, ds: int = 10):

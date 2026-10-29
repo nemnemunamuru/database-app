@@ -2,13 +2,44 @@ import { useState } from "react";
 import { Box, Tab, Tabs } from "@mui/material";
 import ExperimentList from "../components/experiments/ExperimentList";
 import AnalysisTab from "../components/experiments/AnalysisTab";
+import ExpDeepEditDialog from "../components/projects/ExpDeepEditDialog";
 import type { Experiment } from "../api/experiments";
+
+const EMPTY_EXP = {
+  galvano_system_id: null,
+  welding_condition_id: null,
+  experiment_material_id: null,
+  shielding_condition_id: null,
+  result_id: null,
+  observation_id: null,
+  file_id: null,
+  project_id: null,
+  remarks: null,
+};
 
 export default function ExperimentPage() {
   const [refresh, setRefresh] = useState(0);
   const [subTab, setSubTab] = useState(0);
+  const [editingExperiment, setEditingExperiment] = useState<Experiment | undefined>();
+  const [dialogOpen, setDialogOpen] = useState(false);
 
-  const handleSaved = () => setRefresh((r) => r + 1);
+  const handleSaved = () => {
+    setRefresh((r) => r + 1);
+    setEditingExperiment(undefined);
+    setDialogOpen(false);
+    setSubTab(0);
+  };
+
+  const openEditor = (experiment?: Experiment) => {
+    setEditingExperiment(experiment ? { ...experiment } : undefined);
+    setDialogOpen(true);
+  };
+
+  const closeEditor = () => {
+    setEditingExperiment(undefined);
+    setDialogOpen(false);
+    setSubTab(0);
+  };
 
   return (
     <Box>
@@ -24,8 +55,8 @@ export default function ExperimentPage() {
 
       {subTab === 0 && (
         <ExperimentList
-          onSelect={(_exp: Experiment) => {}}
-          onAddNew={handleSaved}
+          onSelect={openEditor}
+          onAddNew={() => openEditor()}
           refresh={refresh}
         />
       )}
@@ -36,6 +67,15 @@ export default function ExperimentPage() {
           onBatchReportDone={() => {}}
         />
       )}
+
+      <ExpDeepEditDialog
+        open={dialogOpen}
+        initial={editingExperiment ?? EMPTY_EXP}
+        title={editingExperiment ? "Edit Experiment" : "New Experiment"}
+        saving={false}
+        onClose={closeEditor}
+        onSaved={handleSaved}
+      />
     </Box>
   );
 }

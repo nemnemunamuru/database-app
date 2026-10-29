@@ -205,7 +205,7 @@ export default function IdSelectField({
         fullWidth size={size} label={label ?? fieldName}
         value={value ?? ""}
         onChange={(e) => onChange(e.target.value || null)}
-        inputProps={{ style: { fontFamily: "monospace", fontSize: 12 } }}
+        slotProps={{ htmlInput: { style: { fontFamily: "monospace", fontSize: 12 } } }}
         disabled={disabled}
       />
     );

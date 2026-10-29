@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import html2canvas from "html2canvas";
+import { marked } from "marked";
 import {
   Box, Button, Checkbox, Chip, CircularProgress, Collapse,
   Divider, FormControl, FormControlLabel, IconButton, InputLabel,
@@ -29,7 +30,7 @@ import type { ProjectExperiment, Project } from "../../api/projects";
 import { columnDefsApi } from "../../api/masters";
 import { settingsApi } from "../../api/settings";
 import ExperimentFilterBar from "../common/ExperimentFilterBar";
-import { type FilterState, FILTER_DEFAULT, matchDeep } from "../../utils/experimentFilter";
+import { type FilterState, FILTER_DEFAULT, flattenObject, matchDeep } from "../../utils/experimentFilter";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 type SeriesType    = "line" | "scatter";
@@ -57,6 +58,22 @@ interface PfSeriesConfig {
   color: string;
   strokeWidth: number;
   dashArray: string;
+  seriesType?: SeriesType;
+  markerShape2d?: MarkerShape2D;
+  markerSize?: number;
+  hidden?: boolean;
+}
+
+interface RangeFilterSeriesConfig {
+  id: string;
+  yCol: string;
+  label: string;
+  min: string;
+  max: string;
+  color: string;
+  seriesType?: SeriesType;
+  markerShape2d?: MarkerShape2D;
+  markerSize?: number;
   hidden?: boolean;
 }
 
@@ -64,6 +81,7 @@ interface AvgRangeConfig {
   id: string;
   xMin: string;
   xMax: string;
+  mode?: "value" | "percent" | "all";
   yCols: string[]; // empty = use all effectiveY
   label: string;
   fieldMap?: Record<string, string>; // col/pfId → result field name (e.g. oct_depth_mm)
@@ -78,6 +96,7 @@ interface DisplayItem {
   // zCol: 2D mode = color col (Z), 3D mode = depth axis
   zCol: string;
   chartMode: ChartMode;
+  invertY: boolean;
   downsample: number;
   seriesTypes: Record<string, SeriesType>;
   seriesStyles: Record<string, SeriesStyle>;
@@ -97,6 +116,8 @@ interface DisplayItem {
   pfWindowN: string;
   pfPercent: string;
   pfSeries: PfSeriesConfig[];
+  rangeFilterEnabled: boolean;
+  rangeFilterSeries: RangeFilterSeriesConfig[];
   // Per-Y visibility
   hiddenYCols: string[];
   // Unified series render order (yCols names + pfSeries IDs, mixed)
@@ -110,6 +131,21 @@ interface DisplayItem {
   distCmapMin: string; distCmapMax: string;
 }
 
+function createDisplayItem(chartContext = "main"): DisplayItem {
+  return {
+    id: crypto.randomUUID(), title: "", pathCol: "", xCol: "", yCols: [], zCol: "",
+    chartMode: "2d", invertY: false, downsample: 10, seriesTypes: {}, seriesStyles: {},
+    chartBgColor: "#ffffff", expanded: true, editing: true,
+    xLabel: "", yLabel: "", xMin: "", xMax: "", yMin: "", yMax: "",
+    chartContext, showLegend: true, visible: true,
+    avgRanges: [],
+    pfEnabled: false, pfWindowN: "11", pfPercent: "50", pfSeries: [],
+    rangeFilterEnabled: false, rangeFilterSeries: [],
+    hiddenYCols: [], seriesOrder: [],
+    distXMin: "", distXMax: "", distYMin: "", distYMax: "",
+    distXStep: "", distYStep: "", distCmapMin: "", distCmapMax: "",
+  };
+}
 interface ExpEntry {
   experiment_id: string;
   remarks: string | null;
@@ -206,23 +242,84 @@ const parsePathCol = (pc: string) => {
 };
 const basename = (p: string) => (p.split(/[/\\]/).filter(Boolean).at(-1) ?? p).trim();
 
+const safeFilePart = (value: string | null | undefined, fallback = "report") => {
+  const safe = String(value || fallback).trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/\s+/g, "_");
+  return safe.replace(/_+/g, "_").replace(/^_+|_+$/g, "") || fallback;
+};
+
+const escapeHtml = (value: string) => value
+  .replace(/&/g, "&amp;")
+  .replace(/</g, "&lt;")
+  .replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;");
+
+const reportHtmlFromMarkdown = (markdown: string, title: string) => `<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(title)}</title>
+  <style>
+    body{font-family:"Yu Gothic","Meiryo",sans-serif;margin:24px;color:#1f2933;line-height:1.55;background:#fff;}
+    h1{font-size:26px;margin:0 0 16px;border-bottom:2px solid #1f2933;padding-bottom:8px;}
+    h2{font-size:20px;margin:28px 0 12px;border-left:5px solid #2563eb;padding-left:10px;}
+    h3{font-size:16px;margin:20px 0 10px;}
+    h4{font-size:14px;margin:16px 0 8px;}
+    table{border-collapse:collapse;width:100%;margin:8px 0 18px;page-break-inside:auto;}
+    th,td{border:1px solid #b5b5b5;padding:5px 7px;vertical-align:top;word-break:break-word;}
+    th{background:#eef2f7;font-weight:700;}
+    img{max-width:100%;height:auto;}
+    hr{border:0;border-top:1px solid #d7dde5;margin:24px 0;}
+    @page{size:A4 landscape;margin:8mm;}
+    @media print{body{margin:0;} h2{break-after:avoid;} img{break-inside:avoid;}}
+  </style>
+</head>
+<body>
+${marked.parse(markdown)}
+</body>
+</html>`;
+
+const experimentLabel = (entry: ExpEntry) => {
+  const name = safeFilePart(entry.remarks, "no_name");
+  return `${entry.experiment_id}_${name}`;
+};
+
+const experimentTitle = (entry: ExpEntry) => {
+  const name = entry.remarks?.trim();
+  return name ? `${entry.experiment_id} - ${name}` : entry.experiment_id;
+};
+
+const shortLabel = (entry: ExpEntry) => {
+  const name = entry.remarks?.trim();
+  const shortId = entry.experiment_id.slice(0, 8);
+  return name ? `${name} (${shortId})` : shortId;
+};
+
+const timestampPart = () => {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+};
+
 function normalizeLogPath(raw: string): string {
-  const s0 = String(raw ?? "").trim().replace(/^['"]+|['"]+$/g, "");
+  const s0 = String(raw ?? "").trim().replace(/^["']+|["']+$/g, "");
   if (!s0) return "";
   const s = s0.replace(/\\/g, "/");
   const dataIdx = s.toLowerCase().lastIndexOf("/data/");
   if (dataIdx >= 0) return s.slice(dataIdx + 6).replace(/^\/+/, "");
   if (s.toLowerCase().startsWith("data/")) return s.slice(5).replace(/^\/+/, "");
   if (/^[a-zA-Z]:\//.test(s)) return basename(s);
-  return s.replace(/^\.?\/+/, "");
+  return s.replace(/^\.?\/+/g, "");
 }
 
 function findInDetail(detail: any, col: string): string | null {
   if (!detail) return null;
   if (col in detail && detail[col] != null) return String(detail[col]);
-  for (const val of Object.values(detail))
-    if (val && typeof val === "object" && !Array.isArray(val))
-      if (col in (val as any) && (val as any)[col] != null) return String((val as any)[col]);
+  for (const val of Object.values(detail)) {
+    if (val && typeof val === "object" && !Array.isArray(val) && col in (val as any) && (val as any)[col] != null) {
+      return String((val as any)[col]);
+    }
+  }
   return null;
 }
 
@@ -238,109 +335,143 @@ function toFiniteNumber(val: unknown): number | undefined {
   return undefined;
 }
 
-// Flatten an experiment detail object into a Record<leafKey, number>
-// Arrays: only the first element is walked. Booleans become 0/1.
 function flattenExpDetail(obj: unknown, result: Record<string, number> = {}, depth = 0): Record<string, number> {
   if (depth > 8 || obj === null || obj === undefined || typeof obj !== "object") return result;
   for (const [key, val] of Object.entries(obj as Record<string, unknown>)) {
     if (val === null || val === undefined) continue;
     const num = toFiniteNumber(val);
-    if (num !== undefined) { result[key] = num; }
-    else if (Array.isArray(val)) { if (val.length > 0) flattenExpDetail(val[0], result, depth + 1); }
-    else if (typeof val === "object") { flattenExpDetail(val, result, depth + 1); }
+    if (num !== undefined) result[key] = num;
+    else if (Array.isArray(val)) {
+      if (val.length > 0) flattenExpDetail(val[0], result, depth + 1);
+    } else if (typeof val === "object") {
+      flattenExpDetail(val, result, depth + 1);
+    }
   }
   return result;
 }
 
 function resolveFilename(
-  entry: ExpEntry, pathCol: string,
-  mainRaw: Record<string, Experiment>, projRaw: Record<string, ProjectExperiment>,
+  entry: ExpEntry,
+  pathCol: string,
+  mainRaw: Record<string, Experiment>,
+  projRaw: Record<string, ProjectExperiment>,
   detailCache: Record<string, any>,
 ): string | null {
   const { table, col } = parsePathCol(pathCol);
-  let raw: string | null = null;
-  if (table === "EXPERIMENT") {
-    const exp = entry.source === "main" ? mainRaw[entry.experiment_id] : projRaw[entry.experiment_id];
-    raw = exp ? ((exp as any)[col] ?? null) : null;
-  } else {
-    raw = findInDetail(detailCache[entry.experiment_id], col);
-  }
-  if (!raw) return null;
-  const p = normalizeLogPath(raw);
-  return p || basename(raw) || null;
+  const raw = entry.source === "main" ? mainRaw[entry.experiment_id] : projRaw[entry.experiment_id];
+  let val: unknown = table === "EXPERIMENT" ? (raw as any)?.[col] : undefined;
+  if (val == null) val = findInDetail(detailCache[entry.experiment_id], col);
+  return val == null ? null : normalizeLogPath(String(val));
 }
 
-function createDisplayItem(chartContext = "main"): DisplayItem {
+function parseNum(value: string | number | null | undefined): number | undefined {
+  if (value === null || value === undefined || value === "") return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function getAverageRows<T extends Record<string, number>>(
+  rows: T[],
+  xCol: string,
+  range: Pick<AvgRangeConfig, "xMin" | "xMax" | "mode">,
+): T[] {
+  if (range.mode === "percent") {
+    if (rows.length === 0) return [];
+    const startPercent = Math.max(0, Math.min(100, parseNum(range.xMin) ?? 0));
+    const endPercent = Math.max(0, Math.min(100, parseNum(range.xMax) ?? 100));
+    const startIndex = Math.floor(rows.length * startPercent / 100);
+    const endIndex = Math.min(rows.length - 1, Math.ceil(rows.length * endPercent / 100));
+    return rows.filter((row, index) => index >= startIndex && index <= endIndex && Number.isFinite(row[xCol]));
+  }
+
+  let dataMin = Infinity;
+  let dataMax = -Infinity;
+  for (const row of rows) {
+    const x = row[xCol];
+    if (!Number.isFinite(x)) continue;
+    dataMin = Math.min(dataMin, x);
+    dataMax = Math.max(dataMax, x);
+  }
+  if (!Number.isFinite(dataMin) || !Number.isFinite(dataMax)) return [];
+  if (range.mode === "all") return rows.filter(row => Number.isFinite(row[xCol]));
+  const min = parseNum(range.xMin) ?? dataMin;
+  const max = parseNum(range.xMax) ?? dataMax;
+  return rows.filter(row => Number.isFinite(row[xCol]) && row[xCol] >= min && row[xCol] <= max);
+}
+
+function getAverageXBounds(
+  range: Pick<AvgRangeConfig, "xMin" | "xMax" | "mode">,
+  rows: Record<string, number>[],
+  xCol: string,
+): { min: number; max: number } | null {
+  const selected = getAverageRows(rows, xCol, range);
+  if (selected.length === 0) return null;
+  const xValues = selected.map(row => row[xCol]);
+  return { min: Math.min(...xValues), max: Math.max(...xValues) };
+}
+
+function getSeriesStyle(styles: Record<string, SeriesStyle>, key: string, index = 0): SeriesStyle {
   return {
-    id: crypto.randomUUID(), title: "", pathCol: "", xCol: "", yCols: [], zCol: "",
-    chartMode: "2d", downsample: 10, seriesTypes: {}, seriesStyles: {},
-    chartBgColor: "#ffffff", expanded: true, editing: true,
-    xLabel: "", yLabel: "", xMin: "", xMax: "", yMin: "", yMax: "",
-    chartContext, showLegend: true, visible: true,
-    avgRanges: [],
-    pfEnabled: false, pfWindowN: "11", pfPercent: "50", pfSeries: [],
-    hiddenYCols: [],
-    distXMin: "", distXMax: "", distYMin: "", distYMax: "",
-    distXStep: "", distYStep: "",
-    distCmapMin: "", distCmapMax: "",
+    ...DEFAULT_SERIES_STYLE,
+    color: PALETTE[index % PALETTE.length],
+    ...(styles[key] ?? {}),
   };
 }
 
-function getSeriesStyle(styles: Record<string, SeriesStyle>, col: string, idx: number): SeriesStyle {
-  const base = styles[col] ?? {};
-  return { ...DEFAULT_SERIES_STYLE, color: PALETTE[idx % PALETTE.length], ...base };
+function isWithinNumericRange(value: number, min: string, max: string): boolean {
+  if (!Number.isFinite(value)) return false;
+  const minValue = parseNum(min);
+  const maxValue = parseNum(max);
+  return (minValue === undefined || value >= minValue)
+    && (maxValue === undefined || value <= maxValue);
 }
 
-const shortLabel = (e: ExpEntry) => `${e.remarks ?? "-"}  (${e.experiment_id.slice(0,6)})`;
-
-const parseNum = (s: string): number | undefined => {
-  const v = parseFloat(s);
-  return isNaN(v) ? undefined : v;
-};
-
-/** Compute Nth percentile of a sorted or unsorted array */
-function calcPercentile(values: number[], p: number): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const idx = (p / 100) * (sorted.length - 1);
+function percentile(values: number[], percent: number): number | undefined {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (sorted.length === 0) return undefined;
+  const p = Math.max(0, Math.min(100, percent)) / 100;
+  const idx = (sorted.length - 1) * p;
   const lo = Math.floor(idx);
   const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
   return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
 }
 
-/** Rolling percentile filter over a 1D array with window size n (odd) */
-function rollingPercentile(data: number[], n: number, p: number): number[] {
-  const half = Math.floor(n / 2);
-  return data.map((_, i) => {
-    const start = Math.max(0, i - half);
-    const end   = Math.min(data.length - 1, i + half);
-    const win   = data.slice(start, end + 1).filter(v => isFinite(v));
-    return win.length > 0 ? calcPercentile(win, p) : NaN;
+function rollingPercentile(values: number[], windowSize: number, percent: number): number[] {
+  const size = Math.max(1, Math.floor(windowSize));
+  return values.map((_, index) => {
+    const start = Math.max(0, index - size + 1);
+    return percentile(values.slice(start, index + 1), percent) ?? NaN;
   });
 }
 
-function withPfComputedRows(entryRows: Record<string, number>[], item: DisplayItem): Record<string, number>[] {
-  if (!entryRows.length || !item.pfEnabled || (item.pfSeries ?? []).length === 0) return entryRows;
-  const rawN = parseInt(item.pfWindowN || "11", 10) || 11;
-  const n = rawN % 2 === 0 ? rawN + 1 : rawN;
-  const p = parseNum(item.pfPercent || "50") ?? 50;
-  const headers = new Set(Object.keys(entryRows[0] ?? {}));
-  const computed: Record<string, number[]> = {};
-
-  for (const pf of item.pfSeries ?? []) {
-    const srcData = headers.has(pf.yCol)
-      ? entryRows.map(r => r[pf.yCol])
-      : (computed[pf.yCol] ?? null);
-    if (!srcData) continue;
-    computed[pf.id] = rollingPercentile(srcData, n, p);
-  }
-
-  if (Object.keys(computed).length === 0) return entryRows;
-  return entryRows.map((row, i) => {
+function withRangeFilteredRows(rows: Record<string, number>[], item: DisplayItem): Record<string, number>[] {
+  return rows.map(row => {
     const next = { ...row };
-    for (const pf of item.pfSeries ?? []) {
-      const arr = computed[pf.id];
-      if (arr !== undefined) next[pf.id] = arr[i];
+    if (item.rangeFilterEnabled) {
+      for (const range of item.rangeFilterSeries ?? []) {
+        const sourceValue = next[range.yCol];
+        next[range.id] = isWithinNumericRange(sourceValue, range.min, range.max) ? sourceValue : Number.NaN;
+      }
+    }
+    return next;
+  });
+}
+
+function withPfComputedRows(rows: Record<string, number>[], item: DisplayItem): Record<string, number>[] {
+  const rowsWithRange = withRangeFilteredRows(rows, item);
+  if (!item.pfEnabled || item.pfSeries.length === 0) return rowsWithRange;
+  const windowN = Math.max(1, Math.floor(parseNum(item.pfWindowN) ?? 1));
+  const percent = parseNum(item.pfPercent) ?? 50;
+  return rowsWithRange.map((row, idx) => {
+    const start = Math.max(0, idx - windowN + 1);
+    const windowRows = rowsWithRange.slice(start, idx + 1);
+    const next = { ...row };
+    for (const pf of item.pfSeries) {
+      const vals = windowRows.map(r => r[pf.yCol])
+        .filter(Number.isFinite);
+      const v = percentile(vals, percent);
+      if (v !== undefined) next[pf.id] = v;
     }
     return next;
   });
@@ -374,17 +505,18 @@ function ColorInput({ value, onChange }: { value: string; onChange: (c: string) 
 }
 
 // ── NumInput ───────────────────────────────────────────────────────────────────
-function NumInput({ value, placeholder="auto", width=64, onChange }: {
-  value: string; placeholder?: string; width?: number; onChange: (v: string) => void;
+function NumInput({ value, placeholder="auto", width=64, type="text", min, max, step, onChange }: {
+  value: string; placeholder?: string; width?: number; type?: "text" | "number";
+  min?: number; max?: number; step?: number; onChange: (v: string) => void;
 }) {
   const [local, setLocal] = useState(value);
   useEffect(() => setLocal(value), [value]);
   const commit = () => onChange(local);
   return (
-    <TextField size="small" value={local} placeholder={placeholder}
+    <TextField size="small" type={type} value={local} placeholder={placeholder}
       onChange={e => setLocal(e.target.value)} onBlur={commit}
       onKeyDown={e => { if (e.key==="Enter") { commit(); (e.target as HTMLInputElement).blur(); } }}
-      inputProps={{ style:{ fontSize:11, width, textAlign:"right" } }} sx={{ width: width+22 }}
+      slotProps={{ htmlInput: { min, max, step, style:{ fontSize:11, width, textAlign:"right" } } }} sx={{ width: width+22 }}
     />
   );
 }
@@ -469,15 +601,18 @@ function makeScatterDotColormap(
 interface Plot3DProps {
   rows: Record<string,number>[]; xCol: string; yCols: string[]; zCol: string;
   seriesStyles: Record<string,SeriesStyle>; bgColor: string; availHeaders: string[];
+  rangeSeries?: RangeFilterSeriesConfig[];
   xLabel: string; yLabel: string; xMin: string; xMax: string; yMin: string; yMax: string;
+  invertY: boolean;
   showLegend?: boolean;
 }
 function Plot3D({ rows, xCol, yCols, zCol, seriesStyles, bgColor, availHeaders,
-                  xLabel, yLabel, xMin, xMax, yMin, yMax, showLegend }: Plot3DProps) {
+                  rangeSeries = [], xLabel, yLabel, xMin, xMax, yMin, yMax, invertY, showLegend }: Plot3DProps) {
   const divRef = useRef<HTMLDivElement>(null);
   const plotJson = useMemo(() => {
     const traces = yCols.map((col, i) => {
-      const s = getSeriesStyle(seriesStyles, col, i);
+      const baseStyle = getSeriesStyle(seriesStyles, col, i);
+      const s = { ...baseStyle, color: rangeSeries.find(series => series.id === col)?.color ?? baseStyle.color };
       const cmCol = s.useColormap ? (s.colormapCol||col) : null;
       const cmValid = cmCol && availHeaders.includes(cmCol);
       const cmin = cmValid && s.colormapMin!=="" ? parseFloat(s.colormapMin) : undefined;
@@ -502,15 +637,18 @@ function Plot3D({ rows, xCol, yCols, zCol, seriesStyles, bgColor, availHeaders,
       paper_bgcolor:bgColor, plot_bgcolor:bgColor,
       scene: {
         xaxis:{ title:xLabel||xCol, ...(xRange?{range:xRange}:{}) },
-        yaxis:{ title:yLabel||yCols.join(", "), ...(yRange?{range:yRange}:{}) },
+        yaxis:{
+          title:yLabel||yCols.join(", "),
+          ...(yRange ? {range: invertY ? [...yRange].reverse() : yRange} : (invertY ? {autorange:"reversed"} : {})),
+        },
         zaxis:{ title:zCol }, bgcolor:bgColor,
       },
       margin:{l:0,r:0,t:30,b:0}, height:CHART_HEIGHT, autosize:true, showlegend: showLegend !== false,
     };
     return JSON.stringify({ traces, layout });
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, xCol, yCols.join(","), zCol, seriesStyles, bgColor, availHeaders,
-      xLabel, yLabel, xMin, xMax, yMin, yMax]);
+  }, [rows, xCol, yCols.join(","), zCol, seriesStyles, rangeSeries, bgColor, availHeaders,
+      xLabel, yLabel, xMin, xMax, yMin, yMax, invertY]);
 
   useEffect(() => {
     if (!divRef.current) return;
@@ -560,10 +698,12 @@ async function loadExportDirHandle(): Promise<any | null> {
 }
 
 // ── AnalysisTab ────────────────────────────────────────────────────────────────
-export default function AnalysisTab({ projectId, triggerBatchReport, onBatchReportDone }: {
+export default function AnalysisTab({ projectId, triggerBatchReport, reportRequestId = 0, onBatchReportDone, exportDirHandle }: {
   projectId?: string;
   triggerBatchReport?: boolean;
+  reportRequestId?: number;
   onBatchReportDone?: () => void;
+  exportDirHandle?: any;
 } = {}) {
   const [entries, setEntries]     = useState<ExpEntry[]>([]);
   const [projectEntries, setProjectEntries] = useState<ExpEntry[]>([]);
@@ -597,32 +737,35 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
   const [batchProgress, setBatchProgress]   = useState({ current:0, total:0 });
   const batchCancelRef = useRef(false);
   const batchReportTriggeredRef = useRef(false);
+  const completedReportRequestRef = useRef(0);
   const [batchMenuAnchor, setBatchMenuAnchor] = useState<HTMLElement|null>(null);
   const [exportWidth,  setExportWidth]  = useState("2000");
   const [exportHeight, setExportHeight] = useState("2000");
+  const [displayItemsReady, setDisplayItemsReady] = useState(false);
 
   useEffect(() => {
     settingsApi.get(META_KEY).then(r => {
       if (r.data.value) { try { const s=JSON.parse(r.data.value); if(s.selectedExpId)setSelectedExpId(s.selectedExpId); } catch{/***/} }
     }).catch(()=>{});
     // Load unified chart settings
-    settingsApi.get("analysis_v5_all").then(r => {
+    settingsApi.get("analysis_v5_all").then(async r => {
       if (r.data.value) {
         try { const s=JSON.parse(r.data.value); setDisplayItems((s.displayItems??[]).map((i:any)=>({chartContext:"main",...i}))); } catch{/***/}
       } else {
         // Migrate from old main key
-        settingsApi.get(projKey("main")).then(r2 => {
+        await settingsApi.get(projKey("main")).then(r2 => {
           if (r2.data.value) {
             try { const s=JSON.parse(r2.data.value); setDisplayItems((s.displayItems??[]).map((i:any)=>({chartContext:"main",...i}))); } catch{/***/}
           }
         }).catch(()=>{});
       }
-    }).catch(()=>{});
+    }).catch(()=>{}).finally(() => setDisplayItemsReady(true));
     columnDefsApi.list().then(r => {
       setPathCols((r.data as any[]).filter(c=>c.data_type==="path").map(c=>`${c.table_name}::${c.column_name}`));
     }).catch(()=>{});
     if (projectId) {
       // Project-scoped: only load that project's experiments
+      projectsApi.list().then(r => setProjects(r.data)).catch(() => {});
       projectsApi.listExperiments(projectId).then(r => {
         const pRaw: Record<string,ProjectExperiment>={};
         r.data.forEach(e=>{pRaw[e.experiment_id]=e;});
@@ -689,6 +832,7 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
         const raw = entry.source === "main" ? mainRaw[id] : projRaw[id];
         if (raw) flattenExpDetail(raw as unknown as Record<string, unknown>, flat);
         setExpFlatCache(prev => ({ ...prev, [id]: flat }));
+        setDetailCache(prev => ({ ...prev, [id]: r.data }));
       }).catch(() => {
         // Mark as resolved (empty) so loading indicator doesn't hang
         setExpFlatCache(prev => ({ ...prev, [id]: {} }));
@@ -846,20 +990,18 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
       }
       if (!entryRows || entryRows.length === 0) { skipped++; continue; }
       const rowsWithPf = withPfComputedRows(entryRows, displayItem);
-      const xMin = parseNum(ar.xMin); const xMax = parseNum(ar.xMax);
-      const colsToAvg = ar.yCols.length > 0 ? ar.yCols : displayItem.yCols;
-      const filtered = rowsWithPf.filter(r => {
-        const x = r[displayItem.xCol] as number;
-        if (!isFinite(x)) return false;
-        if (xMin !== undefined && x < xMin) return false;
-        if (xMax !== undefined && x > xMax) return false;
-        return true;
-      });
+      const allYCols = [
+        ...displayItem.yCols,
+        ...(displayItem.rangeFilterEnabled ? (displayItem.rangeFilterSeries ?? []).map(series => series.id) : []),
+        ...(displayItem.pfEnabled ? (displayItem.pfSeries ?? []).map(series => series.id) : []),
+      ];
+      const colsToAvg = ar.yCols.length > 0 ? ar.yCols : allYCols;
+      const filtered = getAverageRows(rowsWithPf, displayItem.xCol, ar);
       if (filtered.length === 0) { skipped++; continue; }
       const fields: Record<string, number> = {};
       for (const col of colsToAvg) {
         const f = ar.fieldMap?.[col]; if (!f) continue;
-        const vals = filtered.map(r => r[col] as number).filter(v => isFinite(v));
+        const vals = filtered.map(r => r[col] as number).filter(Number.isFinite);
         if (vals.length > 0) fields[f] = vals.reduce((a, b) => a + b, 0) / vals.length;
       }
       if (Object.keys(fields).length === 0) { skipped++; continue; }
@@ -891,7 +1033,8 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
         return ctx === entry.source;
       });
       for (const displayItem of applicableItems) {
-        if (!displayItem.pathCol || !displayItem.xCol || displayItem.yCols.length === 0) continue;
+        if (!displayItem.pathCol || !displayItem.xCol
+          || (displayItem.yCols.length === 0 && !(displayItem.rangeFilterEnabled && displayItem.rangeFilterSeries?.length))) continue;
         const fn = await resolveFilenameWithLazyDetail(entry, displayItem.pathCol, localDetail);
         if (!fn) continue;
         const cacheKey = `${fn}@${displayItem.downsample}`;
@@ -907,19 +1050,17 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
         const rowsWithPf = withPfComputedRows(entryRows, displayItem);
         for (const ar of displayItem.avgRanges ?? []) {
           if (!Object.values(ar.fieldMap ?? {}).some(f => f)) continue;
-          const xMin = parseNum(ar.xMin); const xMax = parseNum(ar.xMax);
-          const colsToAvg = ar.yCols.length > 0 ? ar.yCols : displayItem.yCols;
-          const filtered = rowsWithPf.filter(r => {
-            const x = r[displayItem.xCol] as number;
-            if (!isFinite(x)) return false;
-            if (xMin !== undefined && x < xMin) return false;
-            if (xMax !== undefined && x > xMax) return false;
-            return true;
-          });
+          const allYCols = [
+            ...displayItem.yCols,
+            ...(displayItem.rangeFilterEnabled ? (displayItem.rangeFilterSeries ?? []).map(series => series.id) : []),
+            ...(displayItem.pfEnabled ? (displayItem.pfSeries ?? []).map(series => series.id) : []),
+          ];
+          const colsToAvg = ar.yCols.length > 0 ? ar.yCols : allYCols;
+          const filtered = getAverageRows(rowsWithPf, displayItem.xCol, ar);
           if (filtered.length === 0) continue;
           for (const col of colsToAvg) {
             const f = ar.fieldMap?.[col]; if (!f) continue;
-            const vals = filtered.map(r => r[col] as number).filter(v => isFinite(v));
+            const vals = filtered.map(r => r[col] as number).filter(Number.isFinite);
             if (vals.length > 0) fields[f] = vals.reduce((a, b) => a + b, 0) / vals.length;
           }
         }
@@ -954,8 +1095,9 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
     setDisplayItems(prev=>[...prev, createDisplayItem(ctx)]);
   const removeItem = (id: string) => setDisplayItems(prev=>prev.filter(i=>i.id!==id));
   const panelChartRefs = useRef<Map<string,HTMLElement>>(new Map());
-  const [exportDirName, setExportDirName] = useState<string>("");
-  const exportDirHandleRef = useRef<any>(null);
+  const [exportDirName, setExportDirName] = useState<string>(exportDirHandle?.name ?? "");
+  const exportDirHandleRef = useRef<any>(exportDirHandle ?? null);
+  const [exportDirReady, setExportDirReady] = useState(false);
 
   // Load persisted export dir handle on mount
   useEffect(() => {
@@ -965,8 +1107,15 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
         const perm = await h.queryPermission({ mode: "readwrite" });
         if (perm === "granted") { exportDirHandleRef.current = h; setExportDirName(h.name); }
       } catch {/* ignore */}
-    });
+    }).finally(() => setExportDirReady(true));
   }, []);
+
+  useEffect(() => {
+    if (!exportDirHandle) return;
+    exportDirHandleRef.current = exportDirHandle;
+    setExportDirName(exportDirHandle.name ?? "Selected folder");
+    saveExportDirHandle(exportDirHandle).catch(() => {});
+  }, [exportDirHandle]);
 
   const handleChoosePath = useCallback(async () => {
     if (typeof (window as any).showDirectoryPicker !== "function") return;
@@ -980,17 +1129,55 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
     }
   }, []);
 
+  // Used from direct button clicks (Choose Path, Save Charts, Batch Export):
+  // reuses the saved folder, or prompts once (user gesture) if none is chosen yet.
   const ensureDirHandle = useCallback(async (): Promise<any|null> => {
     if (typeof (window as any).showDirectoryPicker !== "function") return null;
-    let h = exportDirHandleRef.current;
+    const h = exportDirHandleRef.current;
     if (h) {
-      try { const p = await h.requestPermission({ mode:"readwrite" }); if (p === "granted") return h; } catch{}
+      try { if (await h.queryPermission({ mode: "readwrite" }) === "granted") return h; } catch { /* fall through to picker */ }
     }
     try {
-      h = await (window as any).showDirectoryPicker({ mode:"readwrite" });
-      exportDirHandleRef.current = h; setExportDirName(h.name);
-      await saveExportDirHandle(h); return h;
-    } catch (e:any) { if (e?.name !== "AbortError") console.error(e); return null; }
+      const picked = await (window as any).showDirectoryPicker({ mode: "readwrite" });
+      exportDirHandleRef.current = picked;
+      setExportDirName(picked.name);
+      await saveExportDirHandle(picked);
+      return picked;
+    } catch (e: any) {
+      if (e?.name !== "AbortError") console.error(e);
+      return null;
+    }
+  }, []);
+
+  // Used from automatic report generation (Generate MD): never opens a picker,
+  // only uses an already-authorized handle so it never pops up mid-flow.
+  const getReportDirHandle = useCallback(async (): Promise<any | null> => {
+    if (exportDirHandle) {
+      try {
+        return await exportDirHandle.queryPermission({ mode: "readwrite" }) === "granted"
+          ? exportDirHandle
+          : null;
+      } catch {
+        return null;
+      }
+    }
+    const h = exportDirHandleRef.current;
+    if (!h) return null;
+    try {
+      return await h.queryPermission({ mode: "readwrite" }) === "granted" ? h : null;
+    } catch {
+      return null;
+    }
+  }, [exportDirHandle]);
+
+  const createReportDir = useCallback(async (dirHandle: any, projectName: string, reportProjectId: string) => {
+    const folderName = `${timestampPart()}_${safeFilePart(projectName, "project")}_${safeFilePart(reportProjectId, "project_id")}`;
+    try {
+      return await dirHandle.getDirectoryHandle(folderName, { create: true });
+    } catch (error) {
+      console.warn("Report folder is unavailable; using browser download fallback.", error);
+      return null;
+    }
   }, []);
 
   const saveCanvases = useCallback(async (canvases: {canvas:HTMLCanvasElement;filename:string}[], dirHandle: any) => {
@@ -1003,13 +1190,25 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
       dst.getContext("2d")!.drawImage(src, 0, 0, w, h);
       return dst;
     };
+    let saved = false;
     if (dirHandle) {
-      for (const {canvas, filename} of canvases) {
-        const blob = await new Promise<Blob>(res => scale(canvas).toBlob(b=>res(b!),"image/png"));
-        const fh = await dirHandle.getFileHandle(filename, {create:true});
-        const w = await fh.createWritable(); await w.write(blob); await w.close();
+      try {
+        for (const {canvas, filename} of canvases) {
+          const scaled = scale(canvas);
+          const blob = await new Promise<Blob>((res, rej) => {
+            scaled.toBlob((b) => b ? res(b) : rej(new Error(`Canvas export failed for ${filename}`)), "image/png");
+          });
+          const fh = await dirHandle.getFileHandle(filename, {create:true});
+          const w = await fh.createWritable();
+          try { await w.write(blob); await w.close(); }
+          catch (error) { await w.abort().catch(() => {}); throw error; }
+        }
+        saved = true;
+      } catch (error) {
+        console.warn("Directory image export failed; downloading images instead.", error);
       }
-    } else {
+    }
+    if (!saved) {
       for (const {canvas, filename} of canvases) {
         const a = document.createElement("a"); a.download = filename;
         a.href = scale(canvas).toDataURL("image/png"); a.click();
@@ -1017,6 +1216,44 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
       }
     }
   }, [exportWidth, exportHeight]);
+
+  const resolveReportDirHandle = useCallback(async (): Promise<any | null> => {
+    const current = await getReportDirHandle();
+    if (current) return current;
+    if (typeof (window as any).showDirectoryPicker !== "function") return null;
+    return ensureDirHandle();
+  }, [getReportDirHandle, ensureDirHandle]);
+
+  const writeBlobToDirectory = useCallback(async (dirHandle: any, filename: string, blob: Blob) => {
+    const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
+    const writable = await fileHandle.createWritable();
+    try {
+      await writable.write(blob);
+      await writable.close();
+    } catch (error) {
+      await writable.abort().catch(() => {});
+      throw error;
+    }
+  }, []);
+
+  const waitForChartPanels = useCallback(async (items: DisplayItem[]): Promise<DisplayItem[]> => {
+    if (items.length === 0) return [];
+    const isReady = (item: DisplayItem) => {
+      const panel = panelChartRefs.current.get(item.id);
+      if (!panel) return false;
+      const hasChart = !!panel.querySelector("svg, canvas, [data-chart-rendered='true']");
+      const isLoading = !!panel.querySelector(".MuiCircularProgress-root");
+      return hasChart && !isLoading;
+    };
+    // The chart element is the completion signal. Keep only a short safety timeout.
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const ready = items.filter(isReady);
+      if (ready.length === items.length) return ready;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    return items.filter(isReady);
+  }, []);
 
   const handleExportAll = useCallback(async () => {
     const expId = selectedExpId || "unknown";
@@ -1037,146 +1274,20 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
     await saveCanvases(canvases, dirHandle);
   }, [selectedExpId, ensureDirHandle, saveCanvases]);
 
-  const renderReportHtmlDoc = useCallback((bodyHtml: string) => {
-    return `<style>
-      @page { size: A4 landscape; margin: 8mm; }
-      .pdf-root { font-family: Arial, sans-serif; font-size: 11px; color: #222; }
-      .pdf-root h1,.pdf-root h2,.pdf-root h3,.pdf-root h4 { margin: 8px 0 6px; }
-      .pdf-root p { margin: 4px 0; }
-      .pdf-root table { width: 100%; table-layout: fixed; border-collapse: collapse; }
-      .pdf-root th, .pdf-root td { border: 1px solid #b5b5b5; padding: 4px 6px; vertical-align: top; word-break: break-word; }
-      .pdf-root img { display: block; max-width: 100%; height: auto; }
-      .pdf-root hr { border: none; border-top: 1px solid #ccc; margin: 12px 0; }
-    </style>
-    <div class="pdf-root">${bodyHtml}</div>`;
-  }, []);
-
-  const inlineMarkdownImages = useCallback((md: string, imageDataMap?: Record<string, string>) => {
-    if (!imageDataMap || Object.keys(imageDataMap).length === 0) return md;
-    let out = md;
-    for (const [filename, dataUrl] of Object.entries(imageDataMap)) {
-      const esc = filename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      out = out.replace(new RegExp(`src=\"${esc}\"`, "g"), `src=\"${dataUrl}\"`);
-      out = out.replace(new RegExp(`\\(${esc}\\)`, "g"), `(${dataUrl})`);
-    }
-    return out;
-  }, []);
-
-  const exportPdfFromMarkdown = useCallback(async (
-    md: string,
-    pdfFilename: string,
-    dirHandle: any | null,
-    imageDataMap?: Record<string, string>,
-  ) => {
-    const markedMod = await import("marked");
-    const jsPdfMod: any = await import("jspdf");
-    const mdInlined = inlineMarkdownImages(md, imageDataMap);
-    const markedParse = (markedMod as any).marked?.parse ?? (markedMod as any).parse;
-    const htmlBody = String(markedParse(mdInlined, { gfm: true, breaks: true }));
-    const htmlDoc = renderReportHtmlDoc(htmlBody);
-
-    const mount = document.createElement("div");
-    mount.style.position = "fixed";
-    mount.style.left = "0";
-    mount.style.top = "0";
-    mount.style.width = "1400px";
-    mount.style.maxHeight = "none";
-    mount.style.overflow = "visible";
-    mount.style.background = "#fff";
-    mount.style.pointerEvents = "none";
-    mount.style.zIndex = "2147483647";
-    mount.innerHTML = htmlDoc;
-    document.body.appendChild(mount);
-
-    try {
-      const imgs = Array.from(mount.querySelectorAll("img"));
-      await Promise.all(
-        imgs.map((img) =>
-          img.complete
-            ? Promise.resolve()
-            : new Promise<void>((resolve) => {
-                img.onload = () => resolve();
-                img.onerror = () => resolve();
-              }),
-        ),
-      );
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-
-      const jsPDFCtor = jsPdfMod.jsPDF ?? jsPdfMod.default?.jsPDF;
-      const pdf = new jsPDFCtor({ unit: "mm", format: "a4", orientation: "landscape", compress: true });
-      const marginMm = 8;
-      const pageWmm = pdf.internal.pageSize.getWidth();
-      const pageHmm = pdf.internal.pageSize.getHeight();
-      const contentWmm = pageWmm - marginMm * 2;
-      const contentHmm = pageHmm - marginMm * 2;
-      const captureWidthPx = 1400;
-      const chunkHeightPx = Math.max(320, Math.floor((contentHmm * captureWidthPx) / contentWmm));
-      const totalHeightPx = Math.max(mount.scrollHeight, 1);
-
-      let firstPage = true;
-      for (let offset = 0; offset < totalHeightPx; offset += chunkHeightPx) {
-        const thisChunk = Math.min(chunkHeightPx, totalHeightPx - offset);
-
-        const frame = document.createElement("div");
-        frame.style.position = "fixed";
-        frame.style.left = "0";
-        frame.style.top = "0";
-        frame.style.width = `${captureWidthPx}px`;
-        frame.style.height = `${thisChunk}px`;
-        frame.style.overflow = "hidden";
-        frame.style.background = "#fff";
-        frame.style.pointerEvents = "none";
-        frame.style.zIndex = "2147483647";
-
-        const shifted = document.createElement("div");
-        shifted.style.transform = `translateY(-${offset}px)`;
-        shifted.style.transformOrigin = "top left";
-        shifted.style.width = `${captureWidthPx}px`;
-        shifted.innerHTML = mount.innerHTML;
-
-        frame.appendChild(shifted);
-        document.body.appendChild(frame);
-        try {
-          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-          const canvas = await html2canvas(frame, {
-            scale: 2,
-            useCORS: true,
-            backgroundColor: "#ffffff",
-            logging: false,
-            windowWidth: captureWidthPx,
-            windowHeight: thisChunk,
-          });
-          const imgData = canvas.toDataURL("image/jpeg", 0.95);
-          const drawHmm = (canvas.height * contentWmm) / canvas.width;
-          if (!firstPage) pdf.addPage();
-          pdf.addImage(imgData, "JPEG", marginMm, marginMm, contentWmm, Math.min(drawHmm, contentHmm), undefined, "FAST");
-          firstPage = false;
-        } finally {
-          document.body.removeChild(frame);
-        }
-      }
-
-      const blob: Blob = pdf.output("blob");
-      if (dirHandle) {
-        const fh = await dirHandle.getFileHandle(pdfFilename, { create: true });
-        const w = await fh.createWritable();
-        await w.write(blob);
-        await w.close();
-      } else {
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = pdfFilename;
-        a.click();
-        URL.revokeObjectURL(a.href);
-      }
-    } finally {
-      document.body.removeChild(mount);
-    }
-  }, [inlineMarkdownImages, renderReportHtmlDoc]);
-
   const handleExportReportMd = useCallback(async (targetCtx?: string) => {
     const expId = selectedExpId || "analysis";
     const projId = targetCtx || projectId || (selectedExpId ? mainRaw[selectedExpId]?.project_id : undefined);
+    const reportProjectName = projId ? (projects.find(p => p.project_id === projId)?.name ?? projId.slice(0, 8)) : expId;
+    const mdFilename = `${safeFilePart(reportProjectName)}_report.md`;
+
+    // Generate MD must reuse the saved folder and must not open a picker from an effect.
+    const dirHandle = await getReportDirHandle();
+    const outputDir = dirHandle && projId ? await createReportDir(dirHandle, reportProjectName, projId) : dirHandle;
+    if (!outputDir) {
+      alert("Choose Path でレポート保存先を選択してください。ブラウザがフォルダ選択を許可していない場合は、別のブラウザで試してください。");
+      return;
+    }
+
     const tw = parseInt(exportWidth)||0, th = parseInt(exportHeight)||0;
     const scaleCanvas = (src: HTMLCanvasElement): HTMLCanvasElement => {
       if (!tw && !th) return src;
@@ -1199,7 +1310,9 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
         });
         const title = item.title || item.id.slice(0, 6);
         const safe = title.replace(/[^\w\-\.]/g, "_");
-        chartFiles.push({ filename: `${expId}_${safe}.png`, title, canvas: scaleCanvas(raw) });
+        const selectedEntry = entries.find(e => e.experiment_id === expId);
+        const prefix = selectedEntry ? experimentLabel(selectedEntry) : expId;
+        chartFiles.push({ filename: `${prefix}_${safe}.png`, title, canvas: scaleCanvas(raw) });
       } catch (e) { console.error(e); }
     }
 
@@ -1207,13 +1320,12 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
     let reportText = "";
     if (projId) {
       try {
-        const res = await fetch(`http://localhost:8000/api/projects/${projId}/report/md`);
+        const res = await fetch(projectsApi.reportMd(projId));
         if (res.ok) reportText = await res.text();
       } catch { /* ignore */ }
     }
 
-    const visibleCount = chartFiles.length;
-    const gridCols = visibleCount >= 3 ? 3 : visibleCount >= 2 ? 2 : 1;
+    const gridCols = 3;
     const imgStyle = `display:block;width:100%;height:auto;${tw ? `max-width:${tw}px;` : ""}${th ? `max-height:${th}px;` : ""}margin:0 auto;`;
 
     const renderChartGrid = (items: { title: string; filename: string }[]) => {
@@ -1245,22 +1357,15 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
     md += renderChartGrid(chartFiles.map(({ title, filename }) => ({ title, filename })));
     if (reportText) md += `---\n\n${reportText}`;
 
-    const mdFilename = `${expId}_report.md`;
-    const pdfFilename = `${expId}_report.pdf`;
-
-    // Get folder handle (prompts if not set)
-    const dirHandle = await ensureDirHandle();
-    if (dirHandle) {
+    if (outputDir) {
       // Save PNG files to folder
       for (const { canvas, filename } of chartFiles) {
         const blob = await new Promise<Blob>(res => canvas.toBlob(b => res(b!), "image/png"));
-        const fh = await dirHandle.getFileHandle(filename, { create: true });
-        const w = await fh.createWritable(); await w.write(blob); await w.close();
+        await writeBlobToDirectory(outputDir, filename, blob);
       }
       // Save MD file to same folder
       const mdBlob = new Blob([md], { type: "text/markdown" });
-      const fh = await dirHandle.getFileHandle(mdFilename, { create: true });
-      const w = await fh.createWritable(); await w.write(mdBlob); await w.close();
+      await writeBlobToDirectory(outputDir, mdFilename, mdBlob);
     } else {
       // Fallback: download individual PNG files then MD
       for (const { canvas, filename } of chartFiles) {
@@ -1274,18 +1379,17 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
       a.download = mdFilename; a.click();
       URL.revokeObjectURL(a.href);
     }
-
-    const imageDataMap = Object.fromEntries(
-      chartFiles.map(({ filename, canvas }) => [filename, canvas.toDataURL("image/png")]),
-    );
-    // Auto-generate PDF from the same report content.
-    await exportPdfFromMarkdown(md, pdfFilename, dirHandle, imageDataMap);
-  }, [projectId, selectedExpId, mainRaw, ensureDirHandle, exportWidth, exportHeight, exportPdfFromMarkdown]);
+  }, [projectId, selectedExpId, mainRaw, projects, getReportDirHandle, createReportDir, exportWidth, exportHeight, writeBlobToDirectory]);
 
   // ── Batch Report MD: all experiments → charts + project data tables ──────────
   const handleBatchReportMd = useCallback(async () => {
-    const targets = filteredEntriesRef.current;
+    const targets = projectId ? entries : filteredEntriesRef.current;
     if (targets.length === 0 || !projectId) return;
+    const projName = projects.find(p => p.project_id === projectId)?.name ?? projectId.slice(0, 8);
+    const mdFilename = `${safeFilePart(projName)}_report.md`;
+    const dirHandle = await resolveReportDirHandle();
+    const outputDir = dirHandle ? await createReportDir(dirHandle, projName, projectId) : null;
+
     const tw = parseInt(exportWidth)||0, th = parseInt(exportHeight)||0;
     const scaleCanvas = (src: HTMLCanvasElement): HTMLCanvasElement => {
       if (!tw && !th) return src;
@@ -1295,16 +1399,23 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
       dst.getContext("2d")!.drawImage(src, 0, 0, w, h);
       return dst;
     };
-    const dirHandle = await ensureDirHandle();
-
     // Fetch project report data text (tables)
     let reportText = "";
+    let chartColumns = 3;
+    let chartGrouping: "same_experiment_only" | "same_experiment" | "chart_priority" = "same_experiment_only";
+    let aiDiscussionEnabled = false;
     try {
-      const res = await fetch(`http://localhost:8000/api/projects/${projectId}/report/md`);
+      const res = await fetch(projectsApi.reportMd(projectId));
       if (res.ok) reportText = await res.text();
     } catch { /* ignore */ }
+    try {
+      const config = await projectsApi.getReportConfig(projectId);
+      chartColumns = Math.max(1, Math.min(6, config.data.chart_columns || 3));
+      chartGrouping = config.data.chart_grouping ?? "same_experiment_only";
+      aiDiscussionEnabled = config.data.ai_discussion_enabled ?? false;
+    } catch { /* use defaults */ }
 
-    const autoCols = (count: number) => (count >= 3 ? 3 : count >= 2 ? 2 : 1);
+    const autoCols = (_count: number) => chartColumns;
     const imgStyle = `display:block;width:100%;height:auto;${tw ? `max-width:${tw}px;` : ""}${th ? `max-height:${th}px;` : ""}margin:0 auto;`;
 
     const renderChartGrid = (items: { title: string; filename: string }[]) => {
@@ -1334,14 +1445,38 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
     setBatchProgress({ current: 0, total: targets.length });
     const prevExpId = selectedExpIdRef.current;
     let chartsMd = `## 分析グラフ\n\n`;
-    const allChartFiles: { filename: string; canvas: HTMLCanvasElement }[] = [];
-    const projectWideItems = displayItemsRef.current.filter(i => i.visible !== false && i.chartMode === "exp");
-    const perExperimentItems = displayItemsRef.current.filter(i => i.visible !== false && i.chartMode !== "exp");
+    const chartSummaries: { section: string; title: string; filename: string }[] = [];
+    const saveCapturedChart = async (canvas: HTMLCanvasElement, filename: string) => {
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((value) => value ? resolve(value) : reject(new Error(`Failed to export image: ${filename}`)), "image/png");
+      });
+      if (outputDir) {
+        try {
+          await writeBlobToDirectory(outputDir, filename, blob);
+          return;
+        } catch (error) {
+          console.warn(`Could not save ${filename} to the report folder; downloading it instead.`, error);
+        }
+      }
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = filename;
+      link.click();
+      URL.revokeObjectURL(link.href);
+    };
+    const sameExperimentPriorityCharts: { title: string; filename: string }[] = [];
+    const chartPriorityGroups = new Map<string, { title: string; charts: { title: string; filename: string }[] }>();
+    const projectItems = displayItemsRef.current.filter(i =>
+      i.visible !== false && (!projectId || (i.chartContext ?? "main") === projectId),
+    );
+    const projectWideItems = projectItems.filter(i => i.chartMode === "exp");
+    const perExperimentItems = projectItems.filter(i => i.chartMode !== "exp");
 
     try {
       if (projectWideItems.length > 0) {
+        const readyProjectWideItems = await waitForChartPanels(projectWideItems);
         const projectCharts: { title: string; filename: string }[] = [];
-        for (const item of projectWideItems) {
+        for (const item of readyProjectWideItems) {
           const el = panelChartRefs.current.get(item.id);
           if (!el) continue;
           try {
@@ -1352,8 +1487,9 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
             const title = item.title || item.id.slice(0, 6);
             const safe = title.replace(/[^\w\-\.]/g, "_");
             const filename = `${projectId.slice(0, 8)}_project_${safe}.png`;
-            allChartFiles.push({ filename, canvas: scaleCanvas(raw) });
+            await saveCapturedChart(scaleCanvas(raw), filename);
             projectCharts.push({ title, filename });
+            chartSummaries.push({ section: "Project-wide (EXP)", title, filename });
           } catch (e) { console.error(e); }
         }
         if (projectCharts.length) {
@@ -1373,8 +1509,9 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
           await new Promise(r => setTimeout(r, 100));
         }
         await new Promise(r => setTimeout(r, 600));
+        const readyPerExperimentItems = await waitForChartPanels(perExperimentItems);
         const rowCharts: { title: string; filename: string }[] = [];
-        for (const item of perExperimentItems) {
+        for (const item of readyPerExperimentItems) {
           const el = panelChartRefs.current.get(item.id);
           if (!el) continue;
           try {
@@ -1384,14 +1521,45 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
             });
             const title = item.title || item.id.slice(0, 6);
             const safe = title.replace(/[^\w\-\.]/g, "_");
-            const filename = `${entry.experiment_id}_${safe}.png`;
-            allChartFiles.push({ filename, canvas: scaleCanvas(raw) });
+            const filename = `${safeFilePart(experimentLabel(entry), entry.experiment_id)}_${safe}.png`;
+            await saveCapturedChart(scaleCanvas(raw), filename);
             rowCharts.push({ title, filename });
+            chartSummaries.push({ section: experimentTitle(entry), title, filename });
           } catch (e) { console.error(e); }
         }
         if (rowCharts.length) {
-          chartsMd += `### ${entry.experiment_id}\n\n`;
-          chartsMd += renderChartGrid(rowCharts);
+          if (chartGrouping === "same_experiment_only") {
+            chartsMd += `### ${experimentTitle(entry)}\n\n`;
+            chartsMd += renderChartGrid(rowCharts);
+          } else if (chartGrouping === "same_experiment") {
+            sameExperimentPriorityCharts.push(...rowCharts.map(chart => ({
+              ...chart,
+              title: `${experimentTitle(entry)} / ${chart.title}`,
+            })));
+          } else {
+            rowCharts.forEach((chart, index) => {
+              const item = readyPerExperimentItems[index];
+              const key = item?.id ?? chart.title;
+              if (!chartPriorityGroups.has(key)) {
+                chartPriorityGroups.set(key, { title: chart.title, charts: [] });
+              }
+              chartPriorityGroups.get(key)!.charts.push({
+                ...chart,
+                title: experimentTitle(entry),
+              });
+            });
+          }
+        }
+      }
+      if (chartGrouping === "same_experiment" && sameExperimentPriorityCharts.length > 0) {
+        chartsMd += `### Experiment charts (same experiment priority)\n\n`;
+        chartsMd += renderChartGrid(sameExperimentPriorityCharts);
+      }
+      if (chartGrouping === "chart_priority") {
+        for (const group of chartPriorityGroups.values()) {
+          if (group.charts.length === 0) continue;
+          chartsMd += `### ${group.title}\n\n`;
+          chartsMd += renderChartGrid(group.charts);
         }
       }
     } finally {
@@ -1401,61 +1569,107 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
     }
 
     // Tables first, then charts
-    const projName = projects.find(p => p.project_id === projectId)?.name ?? projectId.slice(0, 8);
-    const fullMd = reportText + `\n\n---\n\n` + chartsMd;
-    const mdFilename = `${projName}_report.md`;
-    const pdfFilename = `${projName}_report.pdf`;
-
-    if (dirHandle) {
-      for (const { canvas, filename } of allChartFiles) {
-        const blob = await new Promise<Blob>(res => canvas.toBlob(b => res(b!), "image/png"));
-        const fh = await dirHandle.getFileHandle(filename, { create: true });
-        const w = await fh.createWritable(); await w.write(blob); await w.close();
+    let fullMd = reportText + `\n\n---\n\n` + chartsMd;
+    if (aiDiscussionEnabled) {
+      try {
+        const discussion = await projectsApi.reportDiscussion(projectId, chartSummaries);
+        fullMd += `\n\n---\n\n## 考察\n\n${discussion.data.discussion}\n`;
+      } catch (error) {
+        console.warn("PX-AI discussion failed.", error);
+        fullMd += `\n\n---\n\n## 考察\n\nPX-AIによる考察生成に失敗しました。\n`;
       }
-      const mdBlob = new Blob([fullMd], { type: "text/markdown" });
-      const fh = await dirHandle.getFileHandle(mdFilename, { create: true });
-      const w = await fh.createWritable(); await w.write(mdBlob); await w.close();
-    } else {
-      for (const { canvas, filename } of allChartFiles) {
-        const a = document.createElement("a");
-        a.href = canvas.toDataURL("image/png");
-        a.download = filename; a.click();
-        await new Promise(r => setTimeout(r, 200));
-      }
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([fullMd], { type: "text/markdown" }));
-      a.download = mdFilename; a.click();
-      URL.revokeObjectURL(a.href);
     }
 
-    const imageDataMap = Object.fromEntries(
-      allChartFiles.map(({ filename, canvas }) => [filename, canvas.toDataURL("image/png")]),
-    );
-    // Auto-generate PDF from the same report content.
-    await exportPdfFromMarkdown(fullMd, pdfFilename, dirHandle, imageDataMap);
-  }, [projectId, ensureDirHandle, exportWidth, exportHeight, projects, exportPdfFromMarkdown]);
+    const htmlFilename = mdFilename.replace(/\.md$/i, ".html");
+    const renderedHtml = await marked.parse(fullMd);
+    const fullHtml = `<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project Report</title>
+<style>
+body{font-family:Arial,"Yu Gothic",Meiryo,sans-serif;max-width:1200px;margin:32px auto;padding:0 24px;color:#202124;line-height:1.6}
+img{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}th,td{border:1px solid #bbb;padding:6px 8px;vertical-align:top}pre{overflow:auto;background:#f5f5f5;padding:12px}
+</style>
+</head>
+<body>
+${renderedHtml}
+</body>
+</html>`;
+
+    if (outputDir) {
+      try {
+        await writeBlobToDirectory(outputDir, mdFilename, new Blob([fullMd], { type: "text/markdown" }));
+        await writeBlobToDirectory(outputDir, htmlFilename, new Blob([fullHtml], { type: "text/html;charset=utf-8" }));
+        return;
+      } catch (error) {
+        console.warn("Could not save both report formats to the report folder; downloading them instead.", error);
+      }
+    }
+    for (const [filename, content, type] of [
+      [mdFilename, fullMd, "text/markdown;charset=utf-8"],
+      [htmlFilename, fullHtml, "text/html;charset=utf-8"],
+    ]) {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([content], { type }));
+      link.download = filename;
+      link.click();
+      URL.revokeObjectURL(link.href);
+    }
+  }, [projectId, entries, getReportDirHandle, createReportDir, exportWidth, exportHeight, projects, waitForChartPanels, writeBlobToDirectory]);
 
   // Watch triggerBatchReport prop — run once entries are loaded
   useEffect(() => {
-    if (triggerBatchReport && !loading && entries.length > 0 && !batchReportTriggeredRef.current) {
+    const isNewRequest = reportRequestId > 0 && completedReportRequestRef.current !== reportRequestId;
+    if ((triggerBatchReport || isNewRequest) && displayItemsReady && (exportDirHandle || exportDirReady) && !loading && entries.length > 0 && !batchReportTriggeredRef.current) {
       batchReportTriggeredRef.current = true;
-      handleBatchReportMd().finally(() => {
-        batchReportTriggeredRef.current = false;
-        onBatchReportDone?.();
-      });
+      if (reportRequestId > 0) completedReportRequestRef.current = reportRequestId;
+      handleBatchReportMd()
+        .catch((error) => {
+          console.error("Batch Markdown report failed:", error);
+          alert("Markdownレポートの生成に失敗しました。ブラウザのダウンロード設定とコンソールを確認してください。");
+        })
+        .finally(() => {
+          batchReportTriggeredRef.current = false;
+          onBatchReportDone?.();
+        });
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [triggerBatchReport, loading, entries.length]);
+  }, [triggerBatchReport, reportRequestId, displayItemsReady, exportDirHandle, exportDirReady, loading, entries.length]);
 
   const handleBatchExport = useCallback(async (targetEntries?: ExpEntry[]) => {
     const targets = targetEntries ?? filteredEntriesRef.current;
     if (targets.length === 0) return;
-    const dirHandle = await ensureDirHandle();
+    // Batch Export is a direct user action: select a folder once if no valid
+    // saved handle exists, then write all PNGs there without browser downloads.
+    const dirHandle = await getReportDirHandle() ?? await ensureDirHandle();
     batchCancelRef.current = false;
     setBatchExporting(true);
     setBatchProgress({ current:0, total:targets.length });
     const prevExpId = selectedExpIdRef.current;
+    const visibleItems = displayItemsRef.current.filter(item =>
+      item.visible !== false && (!projectId || (item.chartContext ?? "main") === projectId),
+    );
+    const scatterItems = visibleItems.filter(item => item.chartMode === "exp");
+    const experimentItems = visibleItems.filter(item => item.chartMode !== "exp");
+    const projectName = projects.find(project => project.project_id === projectId)?.name ?? projectId ?? "project";
     try {
+      if (scatterItems.length > 0) {
+        const readyScatterItems = await waitForChartPanels(scatterItems);
+        const scatterCanvases: { canvas: HTMLCanvasElement; filename: string }[] = [];
+        for (const item of readyScatterItems) {
+          const el = panelChartRefs.current.get(item.id);
+          if (!el) continue;
+          try {
+            const canvas = await html2canvas(el, { backgroundColor:"#ffffff", scale:2, useCORS:true, logging:false,
+              ignoreElements: (e) => e.classList.contains("recharts-tooltip-wrapper") || e.classList.contains("recharts-tooltip-cursor") });
+            const safe = (item.title || item.id.slice(0,6)).replace(/[^\w\-\.]/g, "_");
+            scatterCanvases.push({ canvas, filename:`${safeFilePart(projectName, "project")}_scatter_${safe}.png` });
+          } catch (e) { console.error(e); }
+        }
+        await saveCanvases(scatterCanvases, dirHandle);
+      }
       for (let i = 0; i < targets.length; i++) {
         if (batchCancelRef.current) break;
         const entry = targets[i];
@@ -1470,8 +1684,9 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
         }
         // Wait for chart render to complete
         await new Promise(r => setTimeout(r, 600));
+        const readyExperimentItems = await waitForChartPanels(experimentItems);
         const canvases: { canvas: HTMLCanvasElement; filename: string }[] = [];
-        for (const item of displayItemsRef.current.filter(i=>i.visible!==false)) {
+        for (const item of readyExperimentItems) {
           const el = panelChartRefs.current.get(item.id);
           if (!el) continue;
           try {
@@ -1488,7 +1703,7 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
       setBatchExporting(false);
       setBatchProgress({ current:0, total:0 });
     }
-  }, [ensureDirHandle, saveCanvases]);
+  }, [getReportDirHandle, ensureDirHandle, saveCanvases, projectId, projects, waitForChartPanels]);
 
   const moveItem = (id: string, dir: -1|1) => setDisplayItems(prev=>{
     const idx=prev.findIndex(i=>i.id===id); if(idx<0) return prev;
@@ -1498,23 +1713,29 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
 
   const filteredEntries = useMemo(() => {
     if (!expFilter.value) return entries;
-    return entries.filter((e) =>
-      matchDeep(
-        (mainRaw[e.experiment_id] as unknown as Record<string, unknown>) ?? { experiment_id: e.experiment_id, remarks: e.remarks },
+    return entries.filter((e) => {
+      const raw = (e.source === "main" ? mainRaw[e.experiment_id] : projRaw[e.experiment_id])
+        ?? { experiment_id: e.experiment_id, remarks: e.remarks };
+      return matchDeep(
+        raw as unknown as Record<string, unknown>,
         (detailCache[e.experiment_id] as unknown as Record<string, unknown>) ?? null,
         expFilter,
-        Object.keys(mainRaw[e.experiment_id] ?? { experiment_id: "", remarks: "" }),
-      ),
-    );
-  }, [entries, expFilter, mainRaw, detailCache]);
+        Object.keys(raw),
+      );
+    });
+  }, [entries, expFilter, mainRaw, projRaw, detailCache]);
   useEffect(()=>{ filteredEntriesRef.current = filteredEntries; }, [filteredEntries]);
 
-  /** Column names derived from the first loaded experiment — used by the filter bar dropdown. */
-  const expCols = useMemo(
-    () =>
-      Object.keys(Object.values(mainRaw)[0] ?? {}).map((k) => ({ column_name: k })),
-    [mainRaw],
-  );
+  const expCols = useMemo(() => {
+    const names = new Set<string>();
+    for (const row of [...Object.values(mainRaw), ...Object.values(projRaw)]) {
+      Object.keys(row).forEach(key => names.add(key));
+    }
+    for (const detail of Object.values(detailCache)) {
+      Object.keys(flattenObject(detail)).forEach(key => names.add(key.slice(key.lastIndexOf(".") + 1)));
+    }
+    return [...names].map(column_name => ({ column_name }));
+  }, [mainRaw, projRaw, detailCache]);
 
   // Group experiments by project_id from mainRaw
   const grouped = useMemo(()=>{
@@ -1682,11 +1903,11 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
           <Typography fontSize={10} color="text.secondary">W</Typography>
           <TextField size="small" value={exportWidth} placeholder="auto"
             onChange={e=>setExportWidth(e.target.value)}
-            inputProps={{ style:{fontSize:10, width:48, textAlign:"right"} }} sx={{ width:64 }}/>
+            slotProps={{ htmlInput: { style:{fontSize:10, width:48, textAlign:"right"} } }} sx={{ width:64 }}/>
           <Typography fontSize={10} color="text.secondary">H</Typography>
           <TextField size="small" value={exportHeight} placeholder="auto"
             onChange={e=>setExportHeight(e.target.value)}
-            inputProps={{ style:{fontSize:10, width:48, textAlign:"right"} }} sx={{ width:64 }}/>
+            slotProps={{ htmlInput: { style:{fontSize:10, width:48, textAlign:"right"} } }} sx={{ width:64 }}/>
           <Typography fontSize={10} color="text.secondary">px</Typography>
         </Box>
         {!projectId && (
@@ -1752,7 +1973,7 @@ export default function AnalysisTab({ projectId, triggerBatchReport, onBatchRepo
             <Button size="small" variant="outlined" color="secondary"
               onClick={()=>handleExportReportMd(g.ctx)}
               sx={{ fontSize:10, py:0.2, px:0.8, minWidth:0 }}>
-              Report MD+PDF
+              Report MD
             </Button>
             <Divider sx={{ flex:1 }}/>
           </Box>
@@ -1862,17 +2083,25 @@ function DisplayItemPanel({
   const [writeStatus, setWriteStatus] = useState<Record<string, "idle"|"writing"|"ok"|"error">>({}); 
 
   const effectiveX = (draft.xCol&&availHeaders.includes(draft.xCol))?draft.xCol:"";
-  const effectiveY = draft.yCols.filter(y=>availHeaders.includes(y));
+  const activeRangeSeries = draft.rangeFilterEnabled ? (draft.rangeFilterSeries ?? []) : [];
+  const effectiveY = [
+    ...draft.yCols.filter(y=>availHeaders.includes(y)),
+    ...activeRangeSeries.map(series=>series.id),
+  ];
+  const rangeFilteredRows = useMemo(
+    () => rows ? withRangeFilteredRows(rows, draft) : [],
+    [rows, draft.rangeFilterEnabled, draft.rangeFilterSeries],
+  );
   const effectiveZ = (draft.zCol&&availHeaders.includes(draft.zCol))?draft.zCol:"";
 
   // Unified series order (Y cols + PF series IDs) respecting draft.seriesOrder
   const settingsSeriesOrder = useMemo<string[]>(()=>{
-    const all=[...draft.yCols,...(draft.pfEnabled?(draft.pfSeries??[]).map(pf=>pf.id):[])];
+    const all=[...draft.yCols,...activeRangeSeries.map(series=>series.id),...(draft.pfEnabled?(draft.pfSeries??[]).map(pf=>pf.id):[])];
     if (!draft.seriesOrder||draft.seriesOrder.length===0) return all;
     const vs=new Set(all); const ordered=draft.seriesOrder.filter(id=>vs.has(id));
     const os=new Set(ordered); for(const id of all) if(!os.has(id)) ordered.push(id);
     return ordered;
-  },[draft.yCols,draft.pfEnabled,draft.pfSeries,draft.seriesOrder]);
+  },[draft.yCols,activeRangeSeries,draft.pfEnabled,draft.pfSeries,draft.seriesOrder]);
 
   const xColMissing  = !!draft.xCol&&availHeaders.length>0&&!availHeaders.includes(draft.xCol);
   const yColsMissing = draft.yCols.filter(y=>availHeaders.length>0&&!availHeaders.includes(y));
@@ -1899,33 +2128,36 @@ function DisplayItemPanel({
     const result: Record<string, number[]> = {};
     for (const pf of draft.pfSeries) {
       // PF-on-PF: if yCol is a previous PF id, use that computed array
-      const srcData = availHeaders.includes(pf.yCol)
-        ? rows.map(r => r[pf.yCol])
+      const srcData = availHeaders.includes(pf.yCol) || activeRangeSeries.some(series => series.id === pf.yCol)
+        ? rangeFilteredRows.map(r => r[pf.yCol])
         : (result[pf.yCol] ?? null);
       if (!srcData) continue;
       result[pf.id] = rollingPercentile(srcData, n, p);
     }
     return result;
-  }, [rows, availHeaders, draft.pfEnabled, draft.pfSeries, draft.pfWindowN, draft.pfPercent]);
+  }, [rows, rangeFilteredRows, availHeaders, activeRangeSeries, draft.pfEnabled, draft.pfSeries, draft.pfWindowN, draft.pfPercent]);
 
   // 2D chart data with rolling percentile filter series
-  const chartData2D = useMemo<Record<string,number|string>[]>(()=>{
+  const chartData2D = useMemo<Record<string,number|string|null>[]>(()=>{
     if (!rows||!effectiveX||effectiveY.length===0) return [];
     const extraCols=new Set<string>();
     for (const col of effectiveY) {
       const s=draft.seriesStyles[col];
       if (s?.useColormap){const cc=s.colormapCol||col; if(cc&&availHeaders.includes(cc))extraCols.add(cc);}
     }
-    return rows.map((row, i)=>{
-      const pt: Record<string,number|string>={[effectiveX]:row[effectiveX]};
-      for (const y of effectiveY) pt[y]=row[y];
+    return rangeFilteredRows.map((row, i)=>{
+      const pt: Record<string,number|string|null>={[effectiveX]:row[effectiveX]};
+      for (const y of effectiveY) {
+        pt[y] = Number.isFinite(row[y]) ? row[y] : null;
+      }
+      for (const range of activeRangeSeries) pt[range.id] = Number.isFinite(row[range.id]) ? row[range.id] : null;
       for (const ec of extraCols) pt[ec]=row[ec];
       for (const pf of (draft.pfEnabled ? (draft.pfSeries??[]) : [])) {
         if (pfComputed[pf.id] !== undefined) pt[pf.id] = pfComputed[pf.id][i];
       }
       return pt;
     });
-  }, [rows, effectiveX, effectiveY, draft.seriesStyles, availHeaders, draft.pfEnabled, draft.pfSeries, pfComputed]);
+  }, [rangeFilteredRows, effectiveX, effectiveY, activeRangeSeries, draft.seriesStyles, availHeaders, draft.pfEnabled, draft.pfSeries, pfComputed]);
 
   // X-range average values — uses chartData2D rows so PF series are included
   const avgValues = useMemo<{rangeId:string;rangeLabel:string;col:string;colLabel:string;val:number;color:string}[]>(()=>{
@@ -1935,18 +2167,19 @@ function DisplayItemPanel({
     // Build a color/label map for PF series
     const pfColorMap: Record<string, string> = {};
     const pfLabelMap: Record<string, string> = {};
+    const rangeColorMap: Record<string, string> = {};
+    const rangeLabelMap: Record<string, string> = {};
     for (const pf of (draft.pfSeries ?? [])) {
       pfColorMap[pf.id] = pf.color;
       pfLabelMap[pf.id] = pf.label || `${pf.yCol}_pf`;
     }
+    for (const series of activeRangeSeries) {
+      rangeColorMap[series.id] = series.color;
+      rangeLabelMap[series.id] = series.label || `${series.yCol}_range`;
+    }
     const result: {rangeId:string;rangeLabel:string;col:string;colLabel:string;val:number;color:string}[] = [];
     for (const ar of ranges) {
-      const xMin = parseNum(ar.xMin ?? "");
-      const xMax = parseNum(ar.xMax ?? "");
-      const inRange = chartData2D.filter(r => {
-        const x = r[effectiveX] as number;
-        return (xMin === undefined || x >= xMin) && (xMax === undefined || x <= xMax);
-      });
+      const inRange = getAverageRows(chartData2D, effectiveX, ar);
       if (inRange.length === 0) continue;
       // Raw Y cols + PF series
       const pfCols = draft.pfEnabled ? (draft.pfSeries ?? []).map(pf => pf.id) : [];
@@ -1954,17 +2187,19 @@ function DisplayItemPanel({
       const targetCols = ar.yCols.length > 0 ? ar.yCols.filter(c => allCols.includes(c)) : allCols;
       for (const col of targetCols) {
         const isPf = pfCols.includes(col);
+        const isRange = activeRangeSeries.some(series=>series.id===col);
         const i = effectiveY.indexOf(col);
-        const color = isPf ? (pfColorMap[col] ?? "#888") : getSeriesStyle(draft.seriesStyles, col, i).color;
-        const colLabel = isPf ? (pfLabelMap[col] ?? col) : col;
-        const vals = inRange.map(r => r[col] as number).filter(v => isFinite(v));
+        const color = isPf ? (pfColorMap[col] ?? "#888") : isRange
+          ? (rangeColorMap[col] ?? "#888") : getSeriesStyle(draft.seriesStyles, col, i).color;
+        const colLabel = isPf ? (pfLabelMap[col] ?? col) : isRange ? (rangeLabelMap[col] ?? col) : col;
+        const vals = inRange.map(r => r[col] as number).filter(v => Number.isFinite(v));
         if (vals.length === 0) continue;
         const val = vals.reduce((s, v) => s + v, 0) / vals.length;
         result.push({ rangeId: ar.id, rangeLabel: ar.label, col, colLabel, val, color });
       }
     }
     return result;
-  }, [draft.avgRanges, effectiveX, effectiveY, chartData2D, draft.pfEnabled, draft.pfSeries, draft.seriesStyles]);
+  }, [draft.avgRanges, effectiveX, effectiveY, activeRangeSeries, chartData2D, draft.pfEnabled, draft.pfSeries, draft.seriesStyles]);
 
 
 
@@ -2064,8 +2299,9 @@ function DisplayItemPanel({
   const distData = useMemo(()=>{
     if (!readyDist||!rows||rows.length===0) return null;
     const yCol = effectiveY[0];
-    const allX = rows.map(r=>r[effectiveX] as number).filter(v=>isFinite(v));
-    const allY = rows.map(r=>r[yCol] as number).filter(v=>isFinite(v));
+    const includedRows = rangeFilteredRows;
+    const allX = includedRows.map(r=>r[effectiveX] as number).filter(v=>Number.isFinite(v));
+    const allY = includedRows.map(r=>r[yCol] as number).filter(v=>Number.isFinite(v));
     if (allX.length===0||allY.length===0) return null;
     const xMin = parseNum(draft.distXMin)??Math.min(...allX);
     const xMax = parseNum(draft.distXMax)??Math.max(...allX);
@@ -2080,7 +2316,7 @@ function DisplayItemPanel({
     if (xNum>500||yNum>500) return null;
     const dist: number[][] = Array.from({length:yNum},()=>new Array(xNum).fill(0));
     let total = 0;
-    for (const row of rows) {
+    for (const row of includedRows) {
       const x = row[effectiveX] as number;
       const y = row[yCol] as number;
       if (!isFinite(x)||!isFinite(y)) continue;
@@ -2093,7 +2329,7 @@ function DisplayItemPanel({
     const maxPct = Math.max(...pct.flat());
     return { pct, xMin, xMax, xStep, xNum, yMin, yMax, yStep, yNum,
              xCol:effectiveX, yCol, total, maxPct };
-  },[readyDist, rows, effectiveX, effectiveY, draft.distXMin, draft.distXMax, draft.distYMin, draft.distYMax, draft.distXStep, draft.distYStep]);
+  },[readyDist, rangeFilteredRows, effectiveX, effectiveY, draft.distXMin, draft.distXMax, draft.distYMin, draft.distYMax, draft.distXStep, draft.distYStep]);
 
   const xDomain: [any,any]|undefined=(draft.xMin!==""||draft.xMax!=="")
     ?[parseNum(draft.xMin)??"auto",parseNum(draft.xMax)??"auto"]:undefined;
@@ -2113,7 +2349,7 @@ function DisplayItemPanel({
         <Typography fontSize={12} fontWeight="bold" color="text.secondary" sx={{ mr:0.3 }}>#{index+1}</Typography>
         <TextField size="small" variant="standard" placeholder="Title"
           value={item.title} onChange={e=>{ onUpdate({title:e.target.value}); draftUpdate({title:e.target.value}); }}
-          inputProps={{ style:{fontSize:13,fontWeight:"bold"} }} sx={{ flexGrow:1, minWidth:60 }}
+          slotProps={{ htmlInput: { style:{fontSize:13,fontWeight:"bold"} } }} sx={{ flexGrow:1, minWidth:60 }}
         />
         {/* Downsample */}
         <Box sx={{ display:"flex", alignItems:"center", gap:0.4, flexShrink:0 }}>
@@ -2122,7 +2358,7 @@ function DisplayItemPanel({
             onChange={e=>setLocalDs(e.target.value as any)}
             onBlur={()=>{const n=Math.max(1,Math.min(10000,parseInt(String(localDs),10)||1));setLocalDs(n);draftUpdate({downsample:n});}}
             onKeyDown={e=>{if(e.key==="Enter"){const n=Math.max(1,Math.min(10000,parseInt(String(localDs),10)||1));setLocalDs(n);draftUpdate({downsample:n});(e.target as HTMLInputElement).blur();}}}
-            inputProps={{ style:{fontSize:12,width:48,textAlign:"right"} }} sx={{ width:68 }}
+            slotProps={{ htmlInput: { style:{fontSize:12,width:48,textAlign:"right"} } }} sx={{ width:68 }}
           />
         </Box>
         {/* Refresh */}
@@ -2209,6 +2445,11 @@ function DisplayItemPanel({
                   onChange={e=>draftUpdate({showLegend:e.target.checked})}/>}
                 label={<Typography fontSize={12}>Legend</Typography>}
               />
+              <FormControlLabel
+                control={<Checkbox size="small" sx={{ py:0.1 }} checked={!!draft.invertY}
+                  onChange={e=>draftUpdate({invertY:e.target.checked})}/>}
+                label={<Typography fontSize={12}>Invert Y</Typography>}
+              />
             </Box>
 
             {/* Axis selectors — file mode (2d/3d/dist) */}
@@ -2243,12 +2484,13 @@ function DisplayItemPanel({
                       {settingsSeriesOrder.map((id, si) => {
                         const isYCol = draft.yCols.includes(id);
                         const pf = !isYCol ? (draft.pfSeries??[]).find(p=>p.id===id) : undefined;
-                        const isHidden = isYCol ? (draft.hiddenYCols??[]).includes(id) : (pf?.hidden ?? false);
+                        const rangeSeries = !isYCol && !pf ? activeRangeSeries.find(series=>series.id===id) : undefined;
+                        const isHidden = isYCol ? (draft.hiddenYCols??[]).includes(id) : (pf?.hidden ?? rangeSeries?.hidden ?? false);
                         return (
                           <Box key={id} sx={{ display:"flex", alignItems:"center", gap:0.3,
                             bgcolor: isHidden ? "grey.100" : (isYCol ? "primary.50" : "grey.50"),
                             border:"1px solid",
-                            borderColor: isHidden ? "grey.300" : (isYCol ? "primary.200" : (pf?.color??"grey.300")),
+                            borderColor: isHidden ? "grey.300" : (isYCol ? "primary.200" : (pf?.color??rangeSeries?.color??"grey.300")),
                             borderRadius:0.5, px:0.5, py:0.2 }}>
                             <IconButton size="small" sx={{ p:0.2 }}
                               onClick={()=>{
@@ -2256,9 +2498,12 @@ function DisplayItemPanel({
                                   const hidden=draft.hiddenYCols??[];
                                   const p={hiddenYCols:hidden.includes(id)?hidden.filter(c=>c!==id):[...hidden,id]};
                                   onUpdate(p); draftUpdate(p);
-                                } else {
+                                } else if (pf) {
                                   const ns=[...(draft.pfSeries??[])]; const pi=ns.findIndex(p=>p.id===id);
                                   if(pi>=0){ns[pi]={...ns[pi],hidden:!ns[pi].hidden}; draftUpdate({pfSeries:ns}); onUpdate({pfSeries:ns});}
+                                } else if (rangeSeries) {
+                                  const ns=[...(draft.rangeFilterSeries??[])]; const ri=ns.findIndex(series=>series.id===id);
+                                  if(ri>=0){ns[ri]={...ns[ri],hidden:!ns[ri].hidden}; draftUpdate({rangeFilterSeries:ns}); onUpdate({rangeFilterSeries:ns});}
                                 }
                               }}>
                               {isHidden
@@ -2266,18 +2511,19 @@ function DisplayItemPanel({
                                 :<VisibilityIcon sx={{fontSize:13,color:"primary.main"}}/>}
                             </IconButton>
                             <Typography fontSize={11} sx={{ flex:1, fontWeight:500, color:isYCol?"text.primary":"primary.main" }}>
-                              {isYCol ? id : (pf?.label || `${pf?.yCol}_pf`)}
+                              {isYCol ? id : pf ? (pf.label || `${pf.yCol}_pf`) : (rangeSeries?.label || `${rangeSeries?.yCol}_range`)}
                             </Typography>
-                            {!isYCol&&<Typography fontSize={9} sx={{ bgcolor:"primary.50", color:"primary.main", px:0.4, borderRadius:0.5, flexShrink:0 }}>PF</Typography>}
+                            {!isYCol&&pf&&<Typography fontSize={9} sx={{ bgcolor:"primary.50", color:"primary.main", px:0.4, borderRadius:0.5, flexShrink:0 }}>PF</Typography>}
+                            {!isYCol&&rangeSeries&&<Typography fontSize={9} sx={{ bgcolor:"warning.50", color:"warning.dark", px:0.4, borderRadius:0.5, flexShrink:0 }}>RANGE</Typography>}
                             {isYCol&&availHeaders.length>0&&!availHeaders.includes(id)&&<Typography fontSize={9} color="warning.main" sx={{flexShrink:0}}>!</Typography>}
-                            <IconButton size="small" disabled={si===0} sx={{ p:0.2 }}
+                            <IconButton size="small" disabled={si===0} title="Move toward back" sx={{ p:0.2 }}
                               onClick={()=>{
                                 const ns=[...settingsSeriesOrder]; [ns[si-1],ns[si]]=[ns[si],ns[si-1]];
                                 draftUpdate({seriesOrder:ns}); onUpdate({seriesOrder:ns});
                               }}>
                               <ArrowUpwardIcon sx={{ fontSize:13 }}/>
                             </IconButton>
-                            <IconButton size="small" disabled={si===settingsSeriesOrder.length-1} sx={{ p:0.2 }}
+                            <IconButton size="small" disabled={si===settingsSeriesOrder.length-1} title="Move toward front" sx={{ p:0.2 }}
                               onClick={()=>{
                                 const ns=[...settingsSeriesOrder]; [ns[si+1],ns[si]]=[ns[si],ns[si+1]];
                                 draftUpdate({seriesOrder:ns}); onUpdate({seriesOrder:ns});
@@ -2342,7 +2588,7 @@ function DisplayItemPanel({
                         <TextField size="small" value={localXL} placeholder={effectiveX||"X"}
                           onChange={e=>setLocalXL(e.target.value)} onBlur={()=>draftUpdate({xLabel:localXL})}
                           onKeyDown={e=>{if(e.key==="Enter"){draftUpdate({xLabel:localXL});(e.target as HTMLInputElement).blur();}}}
-                          inputProps={{ style:{fontSize:11,width:90} }} sx={{ width:112 }}/>
+                          slotProps={{ htmlInput: { style:{fontSize:11,width:90} } }} sx={{ width:112 }}/>
                       </Box>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.4 }}>
                         <Typography fontSize={10} color="text.secondary">Range</Typography>
@@ -2358,7 +2604,7 @@ function DisplayItemPanel({
                         <TextField size="small" value={localYL} placeholder={effectiveY.join(",")||"Y"}
                           onChange={e=>setLocalYL(e.target.value)} onBlur={()=>draftUpdate({yLabel:localYL})}
                           onKeyDown={e=>{if(e.key==="Enter"){draftUpdate({yLabel:localYL});(e.target as HTMLInputElement).blur();}}}
-                          inputProps={{ style:{fontSize:11,width:90} }} sx={{ width:112 }}/>
+                          slotProps={{ htmlInput: { style:{fontSize:11,width:90} } }} sx={{ width:112 }}/>
                       </Box>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.4 }}>
                         <Typography fontSize={10} color="text.secondary">Range</Typography>
@@ -2377,7 +2623,7 @@ function DisplayItemPanel({
                         <TextField size="small" value={localXL} placeholder={effectiveX||"X"}
                           onChange={e=>setLocalXL(e.target.value)} onBlur={()=>draftUpdate({xLabel:localXL})}
                           onKeyDown={e=>{if(e.key==="Enter"){draftUpdate({xLabel:localXL});(e.target as HTMLInputElement).blur();}}}
-                          inputProps={{ style:{fontSize:11,width:90} }} sx={{ width:112 }}/>
+                          slotProps={{ htmlInput: { style:{fontSize:11,width:90} } }} sx={{ width:112 }}/>
                       </Box>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.4 }}>
                         <Typography fontSize={10} color="text.secondary">Range</Typography>
@@ -2397,7 +2643,7 @@ function DisplayItemPanel({
                         <TextField size="small" value={localYL} placeholder={effectiveY.join(",")||"Y"}
                           onChange={e=>setLocalYL(e.target.value)} onBlur={()=>draftUpdate({yLabel:localYL})}
                           onKeyDown={e=>{if(e.key==="Enter"){draftUpdate({yLabel:localYL});(e.target as HTMLInputElement).blur();}}}
-                          inputProps={{ style:{fontSize:11,width:90} }} sx={{ width:112 }}/>
+                          slotProps={{ htmlInput: { style:{fontSize:11,width:90} } }} sx={{ width:112 }}/>
                       </Box>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.4 }}>
                         <Typography fontSize={10} color="text.secondary">Range</Typography>
@@ -2438,7 +2684,7 @@ function DisplayItemPanel({
                   <Typography fontSize={12} color="text.secondary" sx={{ minWidth:46 }}>X axis</Typography>
                   <FormControl size="small" sx={{ minWidth:240 }}>
                     <InputLabel sx={{ fontSize:12 }}>Column (numeric)</InputLabel>
-                    <Select label="Column (numeric)" value={draft.xCol}
+                    <Select label="Column (numeric)" value={expAvailCols.includes(draft.xCol) ? draft.xCol : ""}
                       onChange={e=>{const p={xCol:e.target.value as string,yCols:draft.yCols.filter(y=>y!==e.target.value)};onUpdate(p);draftUpdate(p);}}
                       sx={{ fontSize:12 }}>
                       <MenuItem value=""><em>Select…</em></MenuItem>
@@ -2490,28 +2736,127 @@ function DisplayItemPanel({
                   <TextField size="small" value={localXL} placeholder={draft.xCol||"X"}
                     onChange={e=>setLocalXL(e.target.value)} onBlur={()=>draftUpdate({xLabel:localXL})}
                     onKeyDown={e=>{if(e.key==="Enter"){draftUpdate({xLabel:localXL});(e.target as HTMLInputElement).blur();}}}
-                    inputProps={{ style:{fontSize:11,width:90} }} sx={{ width:112 }}/>
+                    slotProps={{ htmlInput: { style:{fontSize:11,width:90} } }} sx={{ width:112 }}/>
                   <Typography fontSize={11} color="text.secondary">Y Label</Typography>
                   <TextField size="small" value={localYL} placeholder={draft.yCols.join(",")||"Y"}
                     onChange={e=>setLocalYL(e.target.value)} onBlur={()=>draftUpdate({yLabel:localYL})}
                     onKeyDown={e=>{if(e.key==="Enter"){draftUpdate({yLabel:localYL});(e.target as HTMLInputElement).blur();}}}
-                    inputProps={{ style:{fontSize:11,width:90} }} sx={{ width:112 }}/>
+                    slotProps={{ htmlInput: { style:{fontSize:11,width:90} } }} sx={{ width:112 }}/>
                 </Box>
               </Box>
             )}
 
             {/* Per-series style */}
-            {draft.yCols.length>0&&availHeaders.length>0&&(
+            {draft.yCols.length>0&&(draft.chartMode==="exp"?expAvailCols.length>0:availHeaders.length>0)&&(
               <Box>
                 <Typography variant="caption" color="text.secondary" display="block" sx={{ mb:0.5 }}>Series style</Typography>
                 {draft.yCols.map((col,i)=>(
                   <SeriesStyleRow key={col} col={col} index={i} item={draft}
                     seriesType={draft.seriesTypes[col]??"line"}
-                    chartMode={draft.chartMode} availHeaders={availHeaders}
+                    chartMode={draft.chartMode} availHeaders={draft.chartMode==="exp"?expAvailCols:availHeaders}
                     onStyleChange={patch=>updateStyle(col,patch)}
                     onTypeChange={t=>setSeriesType(col,t)}
                   />
                 ))}
+              </Box>
+            )}
+
+            {/* Numeric range filter: create derived Y series */}
+            {draft.chartMode!=="exp" && availHeaders.length>0 && (
+              <Box>
+                <FormControlLabel
+                  control={<Checkbox size="small" sx={{ py:0.1 }} checked={draft.rangeFilterEnabled??false}
+                    onChange={e=>draftUpdate({rangeFilterEnabled:e.target.checked})}/>}
+                  label={<Typography fontSize={12}>Y range filter (derived series)</Typography>}
+                />
+                {draft.rangeFilterEnabled && (
+                  <Box sx={{ pl:1, display:"flex", flexDirection:"column", gap:0.7, mt:0.5 }}>
+                    {(draft.rangeFilterSeries??[]).map((series, si)=>(
+                      <Box key={series.id} sx={{ display:"flex", gap:0.8, alignItems:"center", flexWrap:"wrap",
+                        pl:0.5, borderLeft:"3px solid", borderColor:series.color, py:0.4, pr:0.5,
+                        bgcolor:"grey.50", borderRadius:"0 4px 4px 0", opacity:series.hidden?0.45:1 }}>
+                        <FormControl size="small" sx={{ minWidth:130 }}>
+                          <InputLabel sx={{ fontSize:11 }}>Source Y</InputLabel>
+                          <Select label="Source Y" value={series.yCol}
+                            onChange={e=>{
+                              const next=[...(draft.rangeFilterSeries??[])];
+                              next[si]={...series,yCol:e.target.value};
+                              draftUpdate({rangeFilterSeries:next});
+                            }} sx={{ fontSize:11 }}>
+                            {availHeaders.map(col=><MenuItem key={col} value={col} sx={{fontSize:11}}>{col}</MenuItem>)}
+                            {(draft.rangeFilterSeries??[]).slice(0,si).map(prev=>(
+                              <MenuItem key={prev.id} value={prev.id} sx={{fontSize:11}}>{prev.label||`${prev.yCol}_range`}</MenuItem>
+                            ))}
+                          </Select>
+                        </FormControl>
+                        <NumInput type="number" value={series.min} width={68} placeholder="min"
+                          onChange={v=>{
+                            const next=[...(draft.rangeFilterSeries??[])];
+                            next[si]={...series,min:v}; draftUpdate({rangeFilterSeries:next});
+                          }}/>
+                        <Typography fontSize={10} color="text.secondary">to</Typography>
+                        <NumInput type="number" value={series.max} width={68} placeholder="max"
+                          onChange={v=>{
+                            const next=[...(draft.rangeFilterSeries??[])];
+                            next[si]={...series,max:v}; draftUpdate({rangeFilterSeries:next});
+                          }}/>
+                        <TextField size="small" placeholder={`${series.yCol}_range`} value={series.label}
+                          onChange={e=>{
+                            const next=[...(draft.rangeFilterSeries??[])];
+                            next[si]={...series,label:e.target.value}; draftUpdate({rangeFilterSeries:next});
+                          }} slotProps={{ htmlInput:{style:{fontSize:11,width:100}} }} sx={{width:122}}/>
+                        <ColorInput value={series.color} onChange={color=>{
+                          const next=[...(draft.rangeFilterSeries??[])];
+                          next[si]={...series,color}; draftUpdate({rangeFilterSeries:next});
+                        }}/>
+                        {draft.chartMode==="2d"&&(
+                          <Box sx={{display:"flex",gap:0.3}}>
+                            {(["line","scatter"] as SeriesType[]).map(type=>(
+                              <Button key={type} size="small" variant={(series.seriesType??"line")===type?"contained":"outlined"}
+                                onClick={()=>{
+                                  const next=[...(draft.rangeFilterSeries??[])];
+                                  next[si]={...series,seriesType:type}; draftUpdate({rangeFilterSeries:next});
+                                }} sx={{fontSize:10,minWidth:52,py:0.1}}>{type==="line"?"Line":"Scatter"}</Button>
+                            ))}
+                          </Box>
+                        )}
+                        {draft.chartMode==="2d"&&series.seriesType==="scatter"&&(
+                          <>
+                            <Select size="small" value={series.markerShape2d??"circle"}
+                              onChange={e=>{
+                                const next=[...(draft.rangeFilterSeries??[])];
+                                next[si]={...series,markerShape2d:e.target.value as MarkerShape2D};draftUpdate({rangeFilterSeries:next});
+                              }} sx={{fontSize:11,minWidth:82}}>
+                              {MARKER_SHAPES_2D.map(shape=><MenuItem key={shape.value} value={shape.value} sx={{fontSize:11}}>{shape.label}</MenuItem>)}
+                            </Select>
+                            <NumInput type="number" value={String(series.markerSize??6)} width={42} min={1} max={30} step={1}
+                              onChange={v=>{
+                                const next=[...(draft.rangeFilterSeries??[])];
+                                next[si]={...series,markerSize:Math.max(1,Math.min(30,parseNum(v)??6))};draftUpdate({rangeFilterSeries:next});
+                              }}/>
+                          </>
+                        )}
+                        <IconButton size="small" color="error" onClick={()=>draftUpdate({
+                          rangeFilterSeries:(draft.rangeFilterSeries??[]).filter((_,i)=>i!==si),
+                          seriesOrder:(draft.seriesOrder??[]).filter(id=>id!==series.id),
+                        })}>
+                          <DeleteIcon fontSize="small"/>
+                        </IconButton>
+                      </Box>
+                    ))}
+                    <Button size="small" startIcon={<AddIcon/>} variant="outlined" sx={{alignSelf:"flex-start",fontSize:11}}
+                      onClick={()=>{
+                        const series: RangeFilterSeriesConfig={
+                          id:crypto.randomUUID(), yCol:draft.yCols[0]??availHeaders[0]??"", label:"", min:"", max:"",
+                          color:PALETTE[((draft.rangeFilterSeries??[]).length+draft.yCols.length)%PALETTE.length],
+                          seriesType:"line", markerShape2d:"circle", markerSize:6,
+                        };
+                        draftUpdate({rangeFilterSeries:[...(draft.rangeFilterSeries??[]),series],rangeFilterEnabled:true});
+                      }}>
+                      Add bounded Y series
+                    </Button>
+                  </Box>
+                )}
               </Box>
             )}
 
@@ -2549,10 +2894,22 @@ function DisplayItemPanel({
                         </IconButton>
                         <FormControl size="small" sx={{ minWidth:110 }}>
                           <InputLabel sx={{ fontSize:11 }}>Y col</InputLabel>
-                          <Select label="Y col" value={pf.yCol}
+                          <Select label="Y col" value={
+                            availHeaders.includes(pf.yCol)
+                              || (draft.rangeFilterEnabled && (draft.rangeFilterSeries??[]).some(series=>series.id===pf.yCol))
+                              || (draft.pfSeries ?? []).slice(0, pi).some(prev => prev.id === pf.yCol)
+                              ? pf.yCol
+                              : ""
+                          }
                             onChange={e=>{ const ns=[...(draft.pfSeries??[])]; ns[pi]={...pf,yCol:e.target.value}; draftUpdate({pfSeries:ns}); }}
                             sx={{ fontSize:11 }}>
+                            <MenuItem value=""><em>Select...</em></MenuItem>
                             {availHeaders.map(h=><MenuItem key={h} value={h} sx={{fontSize:11}}>{h}</MenuItem>)}
+                            {(draft.rangeFilterEnabled ? (draft.rangeFilterSeries??[]) : []).map(prev=>(
+                              <MenuItem key={prev.id} value={prev.id} sx={{fontSize:11,color:"warning.dark"}}>
+                                {prev.label||`${prev.yCol}_range`} (range)
+                              </MenuItem>
+                            ))}
                             {pi>0 && (draft.pfSeries??[]).slice(0,pi).map(prev=>(
                               <MenuItem key={prev.id} value={prev.id} sx={{fontSize:11,color:"primary.main"}}>
                                 {prev.label||`${prev.yCol}_pf`} (PF)
@@ -2562,12 +2919,30 @@ function DisplayItemPanel({
                         </FormControl>
                         <TextField size="small" placeholder={pf.yCol?`${pf.yCol}_pf`:"label"} value={pf.label}
                           onChange={e=>{ const ns=[...(draft.pfSeries??[])]; ns[pi]={...pf,label:e.target.value}; draftUpdate({pfSeries:ns}); }}
-                          inputProps={{ style:{fontSize:11,width:100} }} sx={{ width:122 }}/>
+                          slotProps={{ htmlInput: { style:{fontSize:11,width:100} } }} sx={{ width:122 }}/>
                         <ColorInput value={pf.color}
                           onChange={c=>{ const ns=[...(draft.pfSeries??[])]; ns[pi]={...pf,color:c}; draftUpdate({pfSeries:ns}); }}/>
+                        <Box sx={{display:"flex",gap:0.3}}>
+                          {(["line","scatter"] as SeriesType[]).map(type=>(
+                            <Button key={type} size="small" variant={(pf.seriesType??"line")===type?"contained":"outlined"}
+                              onClick={()=>{const ns=[...(draft.pfSeries??[])];ns[pi]={...pf,seriesType:type};draftUpdate({pfSeries:ns});}}
+                              sx={{fontSize:10,minWidth:52,py:0.1}}>{type==="line"?"Line":"Scatter"}</Button>
+                          ))}
+                        </Box>
+                        {pf.seriesType==="scatter"&&(
+                          <>
+                            <Select size="small" value={pf.markerShape2d??"circle"}
+                              onChange={e=>{const ns=[...(draft.pfSeries??[])];ns[pi]={...pf,markerShape2d:e.target.value as MarkerShape2D};draftUpdate({pfSeries:ns});}}
+                              sx={{fontSize:11,minWidth:82}}>
+                              {MARKER_SHAPES_2D.map(shape=><MenuItem key={shape.value} value={shape.value} sx={{fontSize:11}}>{shape.label}</MenuItem>)}
+                            </Select>
+                            <NumInput type="number" value={String(pf.markerSize??6)} width={42} min={1} max={30} step={1}
+                              onChange={v=>{const ns=[...(draft.pfSeries??[])];ns[pi]={...pf,markerSize:Math.max(1,Math.min(30,parseNum(v)??6))};draftUpdate({pfSeries:ns});}}/>
+                          </>
+                        )}
                         <TextField size="small" type="number" value={pf.strokeWidth}
                           onChange={e=>{ const ns=[...(draft.pfSeries??[])]; ns[pi]={...pf,strokeWidth:parseFloat(e.target.value)||1}; draftUpdate({pfSeries:ns}); }}
-                          inputProps={{ style:{fontSize:11,width:30} }} sx={{ width:52 }}/>
+                          slotProps={{ htmlInput: { style:{fontSize:11,width:30} } }} sx={{ width:52 }}/>
                         <Select size="small" value={pf.dashArray}
                           onChange={e=>{ const ns=[...(draft.pfSeries??[])]; ns[pi]={...pf,dashArray:e.target.value}; draftUpdate({pfSeries:ns}); }}
                           sx={{ fontSize:11, minWidth:72 }}>
@@ -2588,6 +2963,9 @@ function DisplayItemPanel({
                           color: PALETTE[(draft.pfSeries??[]).length % PALETTE.length],
                           strokeWidth: 2,
                           dashArray: "6 3",
+                          seriesType: "line",
+                          markerShape2d: "circle",
+                          markerSize: 6,
                         };
                         draftUpdate({pfSeries:[...(draft.pfSeries??[]), newPf]});
                       }}>
@@ -2605,7 +2983,7 @@ function DisplayItemPanel({
                   <Typography fontSize={12} fontWeight={500}>X-range averages</Typography>
                   <IconButton size="small" color="primary"
                     onClick={()=>{
-                      const newAr: AvgRangeConfig = { id: crypto.randomUUID(), xMin:"", xMax:"", yCols:[], label:"" };
+                      const newAr: AvgRangeConfig = { id: crypto.randomUUID(), xMin:"", xMax:"", mode:"value", yCols:[], label:"" };
                       const na = [...(draft.avgRanges??[]), newAr];
                       draftUpdate({ avgRanges: na }); onUpdate({ avgRanges: na });
                     }}>
@@ -2614,6 +2992,13 @@ function DisplayItemPanel({
                 </Box>
                 {(draft.avgRanges??[]).map((ar, ai)=>{
                   const arAvg = avgValues.filter(v=>v.rangeId===ar.id);
+                  const rangeMode = ar.mode ?? "value";
+                  const updateRange = (patch: Partial<AvgRangeConfig>) => {
+                    const next = [...(draft.avgRanges ?? [])];
+                    next[ai] = { ...ar, ...patch };
+                    draftUpdate({ avgRanges: next });
+                    onUpdate({ avgRanges: next });
+                  };
                   return (
                     <Box key={ar.id} sx={{ mt:0.5, pl:1, borderLeft:"3px solid", borderColor:"info.main",
                       bgcolor:"grey.50", borderRadius:"0 4px 4px 0", py:0.5, pr:0.5,
@@ -2621,14 +3006,29 @@ function DisplayItemPanel({
                       {/* Row 1: label + x range + delete */}
                       <Box sx={{ display:"flex", gap:0.5, alignItems:"center", flexWrap:"wrap" }}>
                         <TextField size="small" placeholder="label" value={ar.label}
-                          onChange={e=>{ const n=[...(draft.avgRanges??[])]; n[ai]={...ar,label:e.target.value}; draftUpdate({avgRanges:n}); onUpdate({avgRanges:n}); }}
-                          inputProps={{ style:{fontSize:11,width:80} }} sx={{ width:100 }}/>
+                          onChange={e=>updateRange({label:e.target.value})}
+                          slotProps={{ htmlInput: { style:{fontSize:11,width:80} } }} sx={{ width:100 }}/>
                         <Typography fontSize={11} color="text.secondary">X:</Typography>
-                        <NumInput value={ar.xMin} width={60} placeholder="min"
-                          onChange={v=>{ const n=[...(draft.avgRanges??[])]; n[ai]={...ar,xMin:v}; draftUpdate({avgRanges:n}); onUpdate({avgRanges:n}); }}/>
-                        <Typography fontSize={11}>～</Typography>
-                        <NumInput value={ar.xMax} width={60} placeholder="max"
-                          onChange={v=>{ const n=[...(draft.avgRanges??[])]; n[ai]={...ar,xMax:v}; draftUpdate({avgRanges:n}); onUpdate({avgRanges:n}); }}/>
+                        {(["value", "percent", "all"] as const).map(mode=>(
+                          <Button key={mode} size="small" variant={rangeMode===mode?"contained":"outlined"}
+                            onClick={()=>updateRange({mode,...(mode==="all"?{xMin:"",xMax:""}:{})})}
+                            sx={{fontSize:10,minWidth:0,px:0.8,py:0.15}}>
+                            {mode==="value"?"X値":mode==="percent"?"X %":"全範囲"}
+                          </Button>
+                        ))}
+                        {rangeMode==="all" ? (
+                          <Typography fontSize={10} color="text.secondary">全X範囲</Typography>
+                        ) : (
+                          <>
+                            <NumInput value={ar.xMin} width={48} placeholder={rangeMode==="percent"?"0":"min"}
+                              onChange={v=>updateRange({xMin:v})}/>
+                            {rangeMode==="percent"&&<Typography fontSize={10}>%</Typography>}
+                            <Typography fontSize={11}>～</Typography>
+                            <NumInput value={ar.xMax} width={48} placeholder={rangeMode==="percent"?"100":"max"}
+                              onChange={v=>updateRange({xMax:v})}/>
+                            {rangeMode==="percent"&&<Typography fontSize={10}>%</Typography>}
+                          </>
+                        )}
                         <IconButton size="small" color="error"
                           onClick={()=>{ const nr=(draft.avgRanges??[]).filter((_,k)=>k!==ai); draftUpdate({avgRanges:nr}); onUpdate({avgRanges:nr}); }}>
                           <DeleteIcon fontSize="small"/>
@@ -2677,7 +3077,7 @@ function DisplayItemPanel({
                                       n[ai]={...ar,fieldMap:{...(ar.fieldMap??{}), [col]: e.target.value as string}};
                                       draftUpdate({avgRanges:n}); onUpdate({avgRanges:n});
                                     }}
-                                    sx={{ fontSize:11 }} inputProps={{ sx:{py:0.4,fontSize:11} }}>
+                                    sx={{ fontSize:11, "& .MuiSelect-select": { py:0.4, fontSize:11 } }}>
                                     <MenuItem value="" sx={{fontSize:11}}><em>— not mapped —</em></MenuItem>
                                     <MenuItem value="oct_depth_mm" sx={{fontSize:11}}>oct_depth_mm</MenuItem>
                                     <MenuItem value="cross_section_depth_mm" sx={{fontSize:11}}>cross_section_depth_mm</MenuItem>
@@ -2753,7 +3153,7 @@ function DisplayItemPanel({
                     <CartesianGrid strokeDasharray="3 3" opacity={0.25}/>
                     <XAxis type="number" dataKey="x" name={draft.xLabel||draft.xCol} tick={{ fontSize:10 }}
                       label={{ value:draft.xLabel||draft.xCol, position:"insideBottom", offset:-18, fontSize:11 }}/>
-                    <YAxis type="number" dataKey="y" name={draft.yLabel||draft.yCols.join(",")} tick={{ fontSize:10 }} width={60}
+                    <YAxis type="number" dataKey="y" name={draft.yLabel||draft.yCols.join(",")} reversed={!!draft.invertY} tick={{ fontSize:10 }} width={60}
                       label={draft.yLabel?{ value:draft.yLabel, angle:-90, position:"insideLeft", fontSize:11, offset:10 }:undefined}/>
                     <ZAxis range={[40, 40]}/>
                     <ChartTooltip cursor={{ strokeDasharray:"3 3" }} contentStyle={{ fontSize:11 }}
@@ -2802,7 +3202,7 @@ function DisplayItemPanel({
                       domain={xDomain} allowDataOverflow={!!xDomain}
                       label={{ value:draft.xLabel||effectiveX, position:"insideBottom", offset:-16, fontSize:11 }}
                     />
-                    <YAxis tick={{ fontSize:10 }} width={draft.yLabel?72:52}
+                    <YAxis reversed={!!draft.invertY} tick={{ fontSize:10 }} width={draft.yLabel?72:52}
                       domain={yDomain} allowDataOverflow={!!yDomain}
                       label={draft.yLabel?{ value:draft.yLabel, angle:-90, position:"insideLeft", fontSize:11, offset:10 }:undefined}
                     />
@@ -2812,14 +3212,13 @@ function DisplayItemPanel({
                     {draft.showLegend !== false && <Legend verticalAlign="top" height={26} wrapperStyle={{ fontSize:11 }}/>}
                     {/* X range colored backgrounds — behind everything */}
                     {(draft.avgRanges??[]).map((ar)=>{
-                      const x1=parseNum(ar.xMin??"");
-                      const x2=parseNum(ar.xMax??"");
-                      if (x1===undefined&&x2===undefined) return null;
+                      const bounds=getAverageXBounds(ar,chartData2D,effectiveX);
+                      if (!bounds) return null;
                       const rangeAvgVals=avgValues.filter(v=>v.rangeId===ar.id);
                       const rangeColor=rangeAvgVals[0]?.color??"#888";
                       return (
                         <ReferenceArea key={`bg-${ar.id}`}
-                          x1={x1} x2={x2}
+                          x1={bounds.min} x2={bounds.max}
                           fill={rangeColor} fillOpacity={0.10}
                           stroke={rangeColor} strokeOpacity={0.4} strokeWidth={1} strokeDasharray="4 3"
                           label={(lp: any)=>{
@@ -2840,7 +3239,12 @@ function DisplayItemPanel({
                         />
                       );
                     })}
-                    {settingsSeriesOrder.map(id=>{
+                    {settingsSeriesOrder.map((id, orderIndex)=>{
+                      const scatterBefore = settingsSeriesOrder.slice(0, orderIndex).some(
+                        previousId => draft.yCols.includes(previousId)
+                          && (draft.seriesTypes[previousId] ?? "line") === "scatter",
+                      );
+                      const seriesZIndex = scatterBefore ? 700 + orderIndex : 400 + orderIndex;
                       if (draft.yCols.includes(id)) {
                         if (!availHeaders.includes(id)||(draft.hiddenYCols??[]).includes(id)) return null;
                         const i=draft.yCols.indexOf(id);
@@ -2849,6 +3253,7 @@ function DisplayItemPanel({
                         const Dot=dotRenderers[id];
                         return (
                           <Line key={id} type="monotone" dataKey={id} name={id}
+                            zIndex={seriesZIndex}
                             stroke={s.useColormap&&t==="scatter"?"transparent":s.color}
                             strokeWidth={t==="scatter"?0:s.strokeWidth}
                             strokeDasharray={t==="scatter"?undefined:(s.dashArray||undefined)}
@@ -2859,16 +3264,34 @@ function DisplayItemPanel({
                         );
                       } else {
                         const pf=(draft.pfSeries??[]).find(p=>p.id===id);
-                        if (!pf||!draft.pfEnabled||pf.hidden) return null;
-                        return (
-                          <Line key={`pf-${pf.id}`} type="monotone" dataKey={pf.id}
-                            name={pf.label||`${pf.yCol}_pf`}
-                            stroke={pf.color} strokeWidth={pf.strokeWidth||2}
-                            strokeDasharray={pf.dashArray||undefined}
-                            dot={false} activeDot={{ r:3, fill:pf.color }}
-                            isAnimationActive={false} connectNulls
-                          />
-                        );
+                        if (pf) {
+                          if (!draft.pfEnabled||pf.hidden) return null;
+                          const type=pf.seriesType??"line";
+                          const dot=type==="scatter"
+                            ? makeScatterDot(pf.markerShape2d??"circle",pf.markerSize??6,pf.color)
+                            : false;
+                          return (
+                            <Line key={`pf-${pf.id}`} type="monotone" dataKey={pf.id}
+                              zIndex={seriesZIndex}
+                              name={pf.label||`${pf.yCol}_pf`}
+                              stroke={pf.color} strokeWidth={type==="scatter"?0:(pf.strokeWidth||2)}
+                              strokeDasharray={type==="scatter"?undefined:(pf.dashArray||undefined)}
+                              dot={dot} activeDot={type==="scatter"?false:{ r:3, fill:pf.color }}
+                              isAnimationActive={false} connectNulls
+                            />
+                          );
+                        }
+                        const range = activeRangeSeries.find(series=>series.id===id);
+                        if (!range||range.hidden) return null;
+                        const type=range.seriesType??"line";
+                        const dot=type==="scatter"
+                          ? makeScatterDot(range.markerShape2d??"circle",range.markerSize??6,range.color)
+                          : false;
+                        return <Line key={`range-${range.id}`} type="monotone" dataKey={range.id}
+                          zIndex={seriesZIndex} name={range.label||`${range.yCol}_range`}
+                          stroke={range.color} strokeWidth={type==="scatter"?0:2}
+                          dot={dot} activeDot={type==="scatter"?false:{r:3,fill:range.color}}
+                          isAnimationActive={false} connectNulls={type==="line"}/>;
                       }
                     })}
                   </LineChart>
@@ -2904,6 +3327,7 @@ function DisplayItemPanel({
                   yMin={distData.yMin} yMax={distData.yMax} yStep={distData.yStep} yNum={distData.yNum}
                   xLabel={draft.xLabel||distData.xCol} yLabel={draft.yLabel||distData.yCol}
                   maxPct={distData.maxPct} bgColor={draft.chartBgColor}
+                  invertY={!!draft.invertY}
                   cmapMin={parseNum(draft.distCmapMin)} cmapMax={parseNum(draft.distCmapMax)}
                 />
               </Box>
@@ -2922,7 +3346,7 @@ function DisplayItemPanel({
                     <CartesianGrid strokeDasharray="3 3" opacity={0.25}/>
                     <XAxis type="number" dataKey="x" name={draft.xLabel||draft.xCol} tick={{ fontSize:10 }}
                       label={{ value:draft.xLabel||draft.xCol, position:"insideBottom", offset:-18, fontSize:11 }}/>
-                    <YAxis type="number" dataKey="y" name={draft.yLabel||draft.yCols.join(",")} tick={{ fontSize:10 }} width={60}
+                    <YAxis type="number" dataKey="y" name={draft.yLabel||draft.yCols.join(",")} reversed={!!draft.invertY} tick={{ fontSize:10 }} width={60}
                       label={draft.yLabel?{ value:draft.yLabel, angle:-90, position:"insideLeft", fontSize:11, offset:10 }:undefined}/>
                     <ZAxis range={[40, 40]}/>
                     <ChartTooltip cursor={{ strokeDasharray:"3 3" }} contentStyle={{ fontSize:11 }}
@@ -2951,10 +3375,12 @@ function DisplayItemPanel({
             : !rows?.length ? <Hint>No data</Hint>
             : (
               <Box sx={{ bgcolor:draft.chartBgColor, borderRadius:1, overflow:"hidden" }}>
-                <Plot3D rows={rows} xCol={effectiveX} yCols={effectiveY} zCol={effectiveZ}
+                <Plot3D rows={rangeFilteredRows} xCol={effectiveX} yCols={effectiveY} zCol={effectiveZ}
                   seriesStyles={draft.seriesStyles} bgColor={draft.chartBgColor} availHeaders={availHeaders}
+                  rangeSeries={activeRangeSeries}
                   xLabel={draft.xLabel} yLabel={draft.yLabel}
                   xMin={draft.xMin} xMax={draft.xMax} yMin={draft.yMin} yMax={draft.yMax}
+                  invertY={!!draft.invertY}
                   showLegend={draft.showLegend !== false}
                 />
               </Box>
@@ -2997,10 +3423,11 @@ interface DistHeatmapProps {
   yMin: number; yMax: number; yStep: number; yNum: number;
   xLabel: string; yLabel: string;
   maxPct: number; bgColor: string;
+  invertY: boolean;
   cmapMin?: number; cmapMax?: number;
 }
 
-function DistHeatmap({ pct, xMin, xMax: _xMax, xStep, xNum, yMin, yMax: _yMax, yStep, yNum, xLabel, yLabel, maxPct, bgColor, cmapMin, cmapMax }: DistHeatmapProps) {
+function DistHeatmap({ pct, xMin, xMax: _xMax, xStep, xNum, yMin, yMax: _yMax, yStep, yNum, xLabel, yLabel, maxPct, bgColor, invertY, cmapMin, cmapMax }: DistHeatmapProps) {
   const svgH = CHART_HEIGHT;
   const mt = 12, mb = 68;
   const cMin = cmapMin ?? 0;
@@ -3031,7 +3458,7 @@ function DistHeatmap({ pct, xMin, xMax: _xMax, xStep, xNum, yMin, yMax: _yMax, y
   };
 
   return (
-    <Box sx={{ width:"100%", height:svgH, display:"flex", flexDirection:"column", bgcolor:bgColor, userSelect:"none" }}>
+    <Box data-chart-rendered="true" sx={{ width:"100%", height:svgH, display:"flex", flexDirection:"column", bgcolor:bgColor, userSelect:"none" }}>
       {/* Main layout: Y-label | Y-ticks | grid | colorbar */}
       <Box sx={{ display:"flex", flex:1, minHeight:0, mt:`${mt}px`, mb:`${mb}px` }}>
         {/* Y axis label (rotated) */}
@@ -3045,7 +3472,7 @@ function DistHeatmap({ pct, xMin, xMax: _xMax, xStep, xNum, yMin, yMax: _yMax, y
         <Box sx={{ width:44, position:"relative", height:"100%" }}>
           {yTicks.map(({idx, val}) => (
             <Typography key={idx} fontSize={9} color="text.secondary"
-              sx={{ position:"absolute", right:4, top:`${(idx/yNum)*100}%`,
+              sx={{ position:"absolute", right:4, top:`${((invertY ? yNum-idx : idx)/yNum)*100}%`,
                 transform:"translateY(-50%)", whiteSpace:"nowrap", textAlign:"right" }}>
               {fmtVal(val)}
             </Typography>
@@ -3059,7 +3486,7 @@ function DistHeatmap({ pct, xMin, xMax: _xMax, xStep, xNum, yMin, yMax: _yMax, y
             gridTemplateRows:`repeat(${yNum},1fr)`,
             gridTemplateColumns:`repeat(${xNum},1fr)`,
           }}>
-            {pct.map((row, yi) => row.map((val, xi) => {
+            {(invertY ? [...pct].reverse() : pct).map((row, yi) => row.map((val, xi) => {
               const t = cMax > cMin ? Math.max(0, Math.min(1, (val - cMin) / (cMax - cMin))) : 0;
               return (
                 <Box key={`${yi}-${xi}`}
@@ -3196,11 +3623,8 @@ function SeriesStyleRow({ col, index, item, seriesType, chartMode, availHeaders,
             </Box>
             <Box sx={{ display:"flex", alignItems:"center", gap:0.3, flexShrink:0 }}>
               <Typography fontSize={10} color="text.secondary">Size</Typography>
-              <Select size="small" value={s.markerSize}
-                onChange={e=>onStyleChange({markerSize:Number(e.target.value)})}
-                sx={{ fontSize:11, minWidth:62, height:26 }}>
-                {[3,4,5,6,8,10,12].map(sz=><MenuItem key={sz} value={sz} sx={{fontSize:11}}>{sz}px</MenuItem>)}
-              </Select>
+              <NumInput type="number" value={String(s.markerSize)} width={42} min={0.1} max={100} step={0.1}
+                onChange={v=>{const n=parseNum(v);if(n!==undefined)onStyleChange({markerSize:Math.max(0.1,Math.min(100,n))});}}/>
             </Box>
           </>
         )}
@@ -3218,11 +3642,8 @@ function SeriesStyleRow({ col, index, item, seriesType, chartMode, availHeaders,
             </Box>
             <Box sx={{ display:"flex", alignItems:"center", gap:0.3, flexShrink:0 }}>
               <Typography fontSize={10} color="text.secondary">Size</Typography>
-              <Select size="small" value={s.markerSize}
-                onChange={e=>onStyleChange({markerSize:Number(e.target.value)})}
-                sx={{ fontSize:11, minWidth:62, height:26 }}>
-                {[3,4,5,6,8,10,12,16,20].map(sz=><MenuItem key={sz} value={sz} sx={{fontSize:11}}>{sz}px</MenuItem>)}
-              </Select>
+              <NumInput type="number" value={String(s.markerSize)} width={42} min={0.1} max={100} step={0.1}
+                onChange={v=>{const n=parseNum(v);if(n!==undefined)onStyleChange({markerSize:Math.max(0.1,Math.min(100,n))});}}/>
             </Box>
           </>
         )}
@@ -3254,13 +3675,13 @@ function SeriesStyleRow({ col, index, item, seriesType, chartMode, availHeaders,
               onChange={e=>setLocalCmMin(e.target.value)}
               onBlur={()=>onStyleChange({colormapMin:localCmMin})}
               onKeyDown={e=>{if(e.key==="Enter"){onStyleChange({colormapMin:localCmMin});(e.target as HTMLInputElement).blur();}}}
-              inputProps={{ style:{fontSize:11,width:60,textAlign:"right"} }} sx={{ width:82 }}/>
+              slotProps={{ htmlInput: { style:{fontSize:11,width:60,textAlign:"right"} } }} sx={{ width:82 }}/>
             <Typography fontSize={10}>~</Typography>
             <TextField size="small" value={localCmMax} placeholder="auto"
               onChange={e=>setLocalCmMax(e.target.value)}
               onBlur={()=>onStyleChange({colormapMax:localCmMax})}
               onKeyDown={e=>{if(e.key==="Enter"){onStyleChange({colormapMax:localCmMax});(e.target as HTMLInputElement).blur();}}}
-              inputProps={{ style:{fontSize:11,width:60} }} sx={{ width:82 }}/>
+              slotProps={{ htmlInput: { style:{fontSize:11,width:60} } }} sx={{ width:82 }}/>
           </Box>
         </Box>
       )}

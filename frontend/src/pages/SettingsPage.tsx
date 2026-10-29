@@ -1,6 +1,6 @@
 ﻿import { useEffect, useMemo, useState } from "react";
 import {
-  Box, Button, FormControlLabel, Paper, Switch,
+  Box, Button, FormControlLabel, Paper, Switch, TextField,
   Tab, Tabs, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from "@mui/material";
 import SchemaIcon from "@mui/icons-material/Schema";
@@ -11,6 +11,7 @@ import LightModeIcon from "@mui/icons-material/LightMode";
 import { EntityCrud } from "../components/masters/EntityCrud";
 import type { FieldDef } from "../components/masters/EntityCrud";
 import { columnDefsApi, columnDefsTableApi, deleteFkByColumn, getColumnDef, initColumnDefs, reorderColumnDefs, syncFkForColumn, trajectoryTypeDefsApi } from "../api/masters";
+import { settingsApi } from "../api/settings";
 
 interface Props {
   darkMode: boolean;
@@ -111,6 +112,18 @@ export default function SettingsPage({ darkMode, onToggleDark, isAdmin = false, 
   const [extraTables, setExtraTables] = useState<Array<{ root: string; tables: string[] }>>([]);
   const [schemaKey, setSchemaKey] = useState(0);
   const [dynParamTables, setDynParamTables] = useState<string[]>([]);
+  const [chatbotApiKey, setChatbotApiKey] = useState("");
+  const [chatbotApiKeyConfigured, setChatbotApiKeyConfigured] = useState(false);
+  const [chatbotPrompt, setChatbotPrompt] = useState("");
+  const [chatbotSaving, setChatbotSaving] = useState(false);
+  const [chatbotSaveMessage, setChatbotSaveMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    settingsApi.getChatbot().then(({ data }) => {
+      setChatbotApiKeyConfigured(data.api_key_configured);
+      setChatbotPrompt(data.system_prompt);
+    }).catch(() => setChatbotSaveMessage("Failed to load chatbot settings."));
+  }, []);
 
   // Load dynamic trajectory parameter tables
   useEffect(() => {
@@ -420,6 +433,66 @@ export default function SettingsPage({ darkMode, onToggleDark, isAdmin = false, 
                 </ToggleButton>
               ))}
             </ToggleButtonGroup>
+
+            <Box sx={{ mt: 3 }}>
+              <Typography variant="body2" fontWeight={600} gutterBottom>
+                PX-AI API Key
+              </Typography>
+              <TextField
+                fullWidth
+                size="small"
+                type="password"
+                value={chatbotApiKey}
+                onChange={(event) => setChatbotApiKey(event.target.value)}
+                placeholder={chatbotApiKeyConfigured ? "Configured (enter a new key to replace)" : "Enter PX-AI API key"}
+                slotProps={{ htmlInput: { autoComplete: "new-password" } }}
+              />
+            </Box>
+
+            <Box sx={{ mt: 2 }}>
+              <Typography variant="body2" fontWeight={600} gutterBottom>
+                System Prompt
+              </Typography>
+              <TextField
+                fullWidth
+                multiline
+                minRows={9}
+                value={chatbotPrompt}
+                onChange={(event) => setChatbotPrompt(event.target.value)}
+              />
+            </Box>
+
+            <Box sx={{ display: "flex", alignItems: "center", gap: 2, mt: 2 }}>
+              <Button
+                variant="contained"
+                disabled={chatbotSaving}
+                onClick={async () => {
+                  setChatbotSaving(true);
+                  setChatbotSaveMessage(null);
+                  try {
+                    const { data } = await settingsApi.updateChatbot({
+                      api_key: chatbotApiKey || undefined,
+                      system_prompt: chatbotPrompt,
+                    });
+                    setChatbotApiKey("");
+                    setChatbotApiKeyConfigured(data.api_key_configured);
+                    setChatbotPrompt(data.system_prompt);
+                    setChatbotSaveMessage("Saved.");
+                  } catch {
+                    setChatbotSaveMessage("Failed to save chatbot settings.");
+                  } finally {
+                    setChatbotSaving(false);
+                  }
+                }}
+              >
+                Save
+              </Button>
+              {chatbotSaveMessage && (
+                <Typography variant="body2" color={chatbotSaveMessage === "Saved." ? "success.main" : "error.main"}>
+                  {chatbotSaveMessage}
+                </Typography>
+              )}
+            </Box>
           </Paper>
         </Box>
       )}

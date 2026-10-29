@@ -119,7 +119,7 @@ export function TreeBlock({ items, depth = 0, hideEmpty, candidatesMap = {} }: {
 
 // ── Detail panel ──────────────────────────────────────────────────────────────
 export function DetailPanel({
-  detail, onEdit, onClose, candidatesMap, extraExpCols = [], projectData, showOctButton = false,
+  detail, onEdit, onClose, onOctReceived, candidatesMap, extraExpCols = [], projectData, showOctButton = false,
 }: {
   detail: ExperimentDetail;
   onEdit: () => void;
@@ -141,18 +141,38 @@ export function DetailPanel({
   const [octSnack, setOctSnack] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const { setOctWaiting } = useOct();
+  const remoteModeRef = useRef(false);
+
+  useEffect(() => {
+    remoteModeRef.current = remoteMode;
+  }, [remoteMode]);
 
   // 実験が切り替わったらリセット
   useEffect(() => {
+    const deactivateServer = () => {
+      if (remoteModeRef.current) {
+        fetch("/api/oct/activate", { method: "DELETE" }).catch(() => {});
+        remoteModeRef.current = false;
+      }
+    };
+    deactivateServer();
     setRemoteMode(false);
     setOctReceived(false);
     setOctWaiting(false);
     if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
+    return deactivateServer;
   }, [detail.experiment_id]);
 
   // コンポーネントアンマウント時
   useEffect(() => {
-    return () => { setOctWaiting(false); if (pollRef.current) clearInterval(pollRef.current); };
+    return () => {
+      if (remoteModeRef.current) {
+        fetch("/api/oct/activate", { method: "DELETE" }).catch(() => {});
+        remoteModeRef.current = false;
+      }
+      setOctWaiting(false);
+      if (pollRef.current) clearInterval(pollRef.current);
+    };
   }, []);
 
   // ポーリング
@@ -165,6 +185,8 @@ export function DetailPanel({
         if (data.received) {
           setOctReceived(true);
           setRemoteMode(false);
+          remoteModeRef.current = false;
+          fetch("/api/oct/activate", { method: "DELETE" }).catch(() => {});
           setOctWaiting(false);
           setOctSnack(true);
           if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
@@ -183,6 +205,7 @@ export function DetailPanel({
         const body = await res.text().catch(() => "");
         throw new Error(`HTTP ${res.status}: ${body}`);
       }
+      remoteModeRef.current = true;
       setRemoteMode(true);
       setOctWaiting(true);
       setOctReceived(false);
@@ -196,6 +219,7 @@ export function DetailPanel({
     }
   };
   const handleDeactivate = async () => {
+    remoteModeRef.current = false;
     await fetch("/api/oct/activate", { method: "DELETE" });
     setRemoteMode(false);
     setOctWaiting(false);

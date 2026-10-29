@@ -17,6 +17,7 @@ import {
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import FiberNewIcon from "@mui/icons-material/FiberNew";
 import EditIcon from "@mui/icons-material/Edit";
+import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
 import api from "../../api/client";
 import type { ProjectExperiment } from "../../api/projects";
 import { projectsApi } from "../../api/projects";
@@ -349,7 +350,7 @@ interface NodeState {
   data: Record<string, unknown>;
   dirty: boolean;
   /** for array nodes: all rows */
-  rows?: Array<{ original: Record<string, unknown>; data: Record<string, unknown>; dirty: boolean; nestedDirty?: boolean }>;
+  rows?: Array<{ original: Record<string, unknown>; data: Record<string, unknown>; dirty: boolean; nestedDirty?: boolean; isNew?: boolean }>;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -359,10 +360,12 @@ function FieldGrid({
   fields,
   data,
   onChange,
+  readOnly = false,
 }: {
   fields: Field[];
   data: Record<string, unknown>;
   onChange: (key: string, val: unknown) => void;
+  readOnly?: boolean;
 }) {
   return (
     <Grid container spacing={1.5}>
@@ -373,7 +376,7 @@ function FieldGrid({
             <Grid size={{ xs: 12, sm: 6 }} key={f.key}>
               <FormControlLabel
                 control={
-                  <Checkbox size="small" checked={!!raw}
+                  <Checkbox size="small" checked={!!raw} disabled={readOnly}
                     onChange={(e) => onChange(f.key, e.target.checked)} />
                 }
                 label={<Typography variant="body2">{f.label}</Typography>}
@@ -401,7 +404,9 @@ function FieldGrid({
                 type={isDatetime ? "datetime-local" : "date"}
                 value={inputVal}
                 InputLabelProps={{ shrink: true }}
+                InputProps={{ readOnly }}
                 onChange={(e) => {
+                  if (readOnly) return;
                   const v = e.target.value;
                   if (!v) { onChange(f.key, null); return; }
                   if (isDatetime) {
@@ -423,6 +428,7 @@ function FieldGrid({
                 <Select
                   label={f.label}
                   value={raw != null ? String(raw) : ""}
+                  disabled={readOnly}
                   onChange={(e) => onChange(f.key, e.target.value || null)}
                 >
                   <MenuItem value=""><em>—</em></MenuItem>
@@ -441,7 +447,9 @@ function FieldGrid({
               type={f.type === "number" ? "number" : "text"}
               multiline={f.type === "text"} rows={f.type === "text" ? 2 : undefined}
               value={raw != null ? String(raw) : ""}
+              InputProps={{ readOnly }}
               onChange={(e) => {
+                if (readOnly) return;
                 const v = f.type === "number"
                   ? (e.target.value === "" ? null : parseFloat(e.target.value))
                   : (e.target.value || null);
@@ -602,11 +610,13 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
 
   // Picker dialog state: which fieldName is being picked (null = closed)
   const [pickerField, setPickerField] = useState<string | null>(null);
+  const [pickerApiPath, setPickerApiPath] = useState<string | undefined>();
   // Callback to call when picker applies a value
   const pickerCallbackRef = useRef<((id: string | null) => void) | null>(null);
 
-  const openPicker = (fieldName: string, onApply: (id: string | null) => void) => {
+  const openPicker = (fieldName: string, onApply: (id: string | null) => void, apiPath?: string) => {
     pickerCallbackRef.current = onApply;
+    setPickerApiPath(apiPath);
     setPickerField(fieldName);
   };
 
@@ -865,6 +875,79 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
     });
   };
 
+  const createEmptyRowData = (nodeKey: string): Record<string, unknown> => {
+    const def = NODE_DEFS[nodeKey];
+    const data: Record<string, unknown> = {};
+    for (const field of def?.fields ?? []) {
+      if (field.type === "boolean") data[field.key] = false;
+      else if (field.type === "number") data[field.key] = null;
+      else data[field.key] = "";
+    }
+    if (nodeKey === "experiment_material") {
+      data["material_state"] = {};
+    }
+    if (nodeKey === "optics_group") {
+      data["laser_device"] = {};
+      data["doe"] = {};
+    }
+    return data;
+  };
+
+  const addArrayRow = (nodeKey: string) => {
+    setNodes((p) => {
+      const current = p[nodeKey] ?? { expanded: true, loading: false, original: {}, data: {}, dirty: false, rows: [] };
+      const nextRows = [...(current.rows ?? [])];
+      nextRows.push({
+        original: {},
+        data: createEmptyRowData(nodeKey),
+        dirty: true,
+        nestedDirty: true,
+        isNew: true,
+      });
+      return {
+        ...p,
+        [nodeKey]: {
+          ...current,
+          expanded: true,
+          loading: false,
+          rows: nextRows,
+          dirty: true,
+        },
+      };
+    });
+  };
+
+  const removeArrayRow = (nodeKey: string, rowIdx: number) => {
+    setNodes((p) => {
+      const rows = [...(p[nodeKey]?.rows ?? [])];
+      rows.splice(rowIdx, 1);
+      return {
+        ...p,
+        [nodeKey]: {
+          ...p[nodeKey],
+          rows,
+          dirty: rows.some((r) => r.dirty),
+        },
+      };
+    });
+  };
+
+  const isBlankRowData = (rowData: Record<string, unknown> | null | undefined): boolean => {
+    if (!rowData) return true;
+    const values = Object.values(rowData).filter((v) => v !== undefined);
+    if (values.length === 0) return true;
+    return values.every((v) => {
+      if (v === null || v === "") return true;
+      if (typeof v === "number" && Number.isNaN(v)) return true;
+      if (Array.isArray(v) && v.length === 0) return true;
+      if (v && typeof v === "object") {
+        const nested = Object.values(v as Record<string, unknown>);
+        return nested.length === 0 || nested.every((nestedValue) => nestedValue === null || nestedValue === "" || nestedValue === undefined);
+      }
+      return false;
+    });
+  };
+
   // Nested field change (e.g. material_state or material inside an em row)
   const handleNestedChange = (nodeKey: string, rowIdx: number, path: string[], fieldKey: string, value: unknown) => {
     setNodes((p) => {
@@ -924,7 +1007,12 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
       case "observation":         return (deep["observation"] as Record<string, unknown>) ?? null;
       case "file":                return (deep["file"] as Record<string, unknown>) ?? null;
       case "project":             return (deep["project"] as Record<string, unknown>) ?? null;
-      default: return undefined; // unknown key → skip
+      default: {
+        const parentKey = SUB_NODE_PARENT[nk]?.parentKey;
+        if (parentKey === "main_trajectory") return (mt?.[nk] as Record<string, unknown>) ?? null;
+        if (parentKey === "sub_trajectory") return (st?.[nk] as Record<string, unknown>) ?? null;
+        return undefined;
+      }
     }
   };
 
@@ -938,26 +1026,60 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
     return clean;
   };
 
-  const handleSubFkChange = (nodeKey: string, newId: string | null) => {
+  const handleSubFkChange = async (nodeKey: string, newId: string | null) => {
     const info = SUB_NODE_PARENT[nodeKey];
     if (!info) return;
     const { parentKey, fkField } = info;
+    const def = NODE_DEFS[nodeKey];
+    let freshData: Record<string, unknown> | null = null;
+    if (newId) {
+      const path = MAIN_CREATE_PATH[def.table];
+      const hasDetail = ["trajectory_set", "main_trajectory", "sub_trajectory", "material_state"].includes(nodeKey);
+      try {
+        const res = await api.get(`/api/masters/${path}/${encodeURIComponent(newId)}${hasDetail ? "/detail" : ""}`);
+        freshData = res.data as Record<string, unknown>;
+      } catch {
+        alert("選択したIDの詳細を取得できませんでした。選択は変更していません。");
+        return;
+      }
+    }
+    const branchPath = [nodeKey];
+    let ancestor = nodeKey;
+    while (SUB_NODE_PARENT[ancestor]) {
+      ancestor = SUB_NODE_PARENT[ancestor].parentKey;
+      branchPath.unshift(ancestor);
+    }
+    const replaceBranch = (tree: Record<string, unknown>, path: string[]): Record<string, unknown> => {
+      const [key, ...rest] = path;
+      if (rest.length === 0) return { ...tree, [key]: freshData };
+      return { ...tree, [key]: replaceBranch((tree[key] as Record<string, unknown>) ?? {}, rest) };
+    };
+    deepRef.current = replaceBranch(deepRef.current, branchPath);
+    setDeepData(deepRef.current);
     setNodes((prev) => {
       const existing = prev[parentKey];
       const parentData =
         existing?.data && Object.keys(existing.data).length > 0
           ? { ...existing.data }
           : getDataFromDeep(parentKey);
-      return {
+      const next = {
         ...prev,
         [parentKey]: {
-          expanded: existing?.expanded ?? false,
+          expanded: true,
           loading: false,
           original: existing?.original ?? {},
           data: { ...parentData, [fkField]: newId },
           dirty: true,
         },
       };
+      for (const key of Object.keys(NODE_DEFS)) {
+        if (key !== nodeKey && !isDescendant(nodeKey, key)) continue;
+        const raw = key === nodeKey ? freshData : extractFromDeepRef(key);
+        const data = { ...(raw ?? {}) };
+        delete data[NODE_DEFS[key].pkField];
+        next[key] = { expanded: true, loading: false, original: raw ?? {}, data, dirty: false };
+      }
+      return next;
     });
   };
 
@@ -1010,9 +1132,9 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
     if (!tpl) return;
     try {
       const res = await api.get(tpl.replace("{id}", newId));
-      let freshData = res.data as Record<string, unknown>;
+      let freshData = res.data as Record<string, unknown> | Record<string, unknown>[];
       // Normalize galvano_system: /detail uses 'optics', deep endpoint uses 'optics_rows'
-      if (nodeKey === "galvano_system" && freshData["optics"] !== undefined) {
+      if (nodeKey === "galvano_system" && !Array.isArray(freshData) && freshData["optics"] !== undefined) {
         freshData = { ...freshData, optics_rows: freshData["optics"] };
       }
       deepRef.current = { ...deepRef.current, [nodeKey]: freshData };
@@ -1026,9 +1148,9 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
         // Helper to build rows for array nodes from freshData
         const getArrayRows = (k: string): Record<string, unknown>[] => {
           if (k === "experiment_material") {
-            const emArr = freshData["experiment_material"];
-            return Array.isArray(emArr) ? (emArr as Record<string, unknown>[]) : [];
+            return Array.isArray(freshData) ? freshData : [];
           }
+          if (Array.isArray(freshData)) return [];
           if (k === "optics_group") {
             const arr = (freshData["optics_rows"] ?? freshData["optics"]) as Record<string, unknown>[] | undefined;
             return arr ?? [];
@@ -1051,7 +1173,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
             const rows = getArrayRows(k);
             const makeEditable = (r: Record<string, unknown>) => { const c = { ...r }; delete c[def.pkField]; return c; };
             next[k] = {
-              ...node, loading: false,
+              ...node, expanded: true, loading: false,
               rows: rows.map((r) => ({ original: r, data: makeEditable(r), dirty: false })),
             };
             continue;
@@ -1060,7 +1182,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
           if (raw !== undefined) {
             const clean = { ...(raw ?? {}) };
             if (def.pkField) delete clean[def.pkField];
-            next[k] = { ...node, loading: false, original: raw ?? {}, data: clean };
+            next[k] = { ...node, expanded: true, loading: false, original: raw ?? {}, data: clean };
           } else {
             next[k] = { ...node, loading: false };
           }
@@ -1082,10 +1204,15 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
 
   // Returns true if `childKey` is a descendant of `parentKey` in the node tree
   function isDescendant(parentKey: string, childKey: string): boolean {
-    const def = NODE_DEFS[parentKey];
-    if (!def?.children) return false;
-    for (const ck of def.children) {
-      if (ck === childKey || isDescendant(ck, childKey)) return true;
+    const visited = new Set<string>();
+    let current = childKey;
+    while (!visited.has(current)) {
+      visited.add(current);
+      const parent = SUB_NODE_PARENT[current]?.parentKey
+        ?? Object.values(NODE_DEFS).find(def => def.children?.includes(current))?.key;
+      if (!parent) return false;
+      if (parent === parentKey) return true;
+      current = parent;
     }
     return false;
   }
@@ -1113,7 +1240,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
       const getNodeData = (nodeKey: string): Record<string, unknown> => {
         const def = NODE_DEFS[nodeKey];
         const n = nodes[nodeKey];
-        if (n?.expanded) return { ...n.data };
+        if (n) return { ...n.data };
 
         const gs = deep["galvano_system"] as Record<string, unknown> | null;
         const wc = deep["welding_condition"] as Record<string, unknown> | null;
@@ -1164,7 +1291,9 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
           const newOpticsId = crypto.randomUUID();
           const ogNode = nodes["optics_group"];
           const sourceRows: Record<string, unknown>[] = ogNode?.rows
-            ? ogNode.rows.map((r) => ({ ...r.data }))
+            ? ogNode.rows
+                .map((r) => ({ ...r.data }))
+                .filter((r) => !isBlankRowData(r))
             : ((deep["galvano_system"] as Record<string, unknown>)?.optics_rows as Record<string, unknown>[]) ?? [];
 
           for (const rowData of sourceRows.map((r) => ({ ...r, optics_id: newOpticsId }))) {
@@ -1199,26 +1328,30 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
       }
 
       // ── welding branch ──────────────────────────────────────────────────
-      if (isDirty("welding_condition", "trajectory_set", "main_trajectory", "line_parameter", "sub_trajectory", "wobbling_parameter")) {
+      const mainType = (nodes.main_trajectory?.data ?? extractFromDeepRef("main_trajectory"))?.main_trajectory_type;
+      const subType = (nodes.sub_trajectory?.data ?? extractFromDeepRef("sub_trajectory"))?.sub_trajectory_type;
+      const mainParameterKey = trajectoryTypeDefsRef.current.find(td => td.parent === "main" && td.type_name === mainType)?.param_table ?? "line_parameter";
+      const subParameterKey = trajectoryTypeDefsRef.current.find(td => td.parent === "sub" && td.type_name === subType)?.param_table ?? "wobbling_parameter";
+      if (isDirty("welding_condition", "trajectory_set", "main_trajectory", mainParameterKey, "sub_trajectory", subParameterKey)) {
         const wcData = getNodeData("welding_condition");
 
-        if (isDirty("trajectory_set", "main_trajectory", "line_parameter", "sub_trajectory", "wobbling_parameter")) {
+        if (isDirty("trajectory_set", "main_trajectory", mainParameterKey, "sub_trajectory", subParameterKey)) {
           const tsData = getNodeData("trajectory_set");
 
-          if (isDirty("main_trajectory", "line_parameter")) {
+          if (isDirty("main_trajectory", mainParameterKey)) {
             const mtData = getNodeData("main_trajectory");
-            if (isDirty("line_parameter")) {
-              const r = await createRecord("line_parameter", getNodeData("line_parameter"));
+            if (isDirty(mainParameterKey)) {
+              const r = await createRecord(mainParameterKey, getNodeData(mainParameterKey));
               mtData["main_trajectory_parameter_id"] = r["main_trajectory_type_parameter_id"];
             }
             const r = await createRecord("main_trajectory", mtData);
             tsData["main_trajectory_id"] = r["main_trajectory_id"];
           }
 
-          if (isDirty("sub_trajectory", "wobbling_parameter")) {
+          if (isDirty("sub_trajectory", subParameterKey)) {
             const stData = getNodeData("sub_trajectory");
-            if (isDirty("wobbling_parameter")) {
-              const r = await createRecord("wobbling_parameter", getNodeData("wobbling_parameter"));
+            if (isDirty(subParameterKey)) {
+              const r = await createRecord(subParameterKey, getNodeData(subParameterKey));
               stData["sub_trajectory_parameter_id"] = r["sub_trajectory_type_parameter_id"];
             }
             const r = await createRecord("sub_trajectory", stData);
@@ -1237,12 +1370,12 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
       if (isDirty("experiment_material", "material_state", "material")) {
         const newEmId = crypto.randomUUID();
         const emNode = nodes["experiment_material"];
-        const emRowStates = emNode?.rows ?? (
+        const emRowStates = (emNode?.rows ?? (
           (Array.isArray(deep["experiment_material"])
             ? (deep["experiment_material"] as Record<string, unknown>[])
             : deep["experiment_material"] ? [deep["experiment_material"] as Record<string, unknown>] : [])
           .map(r => ({ original: r, data: r, dirty: false, nestedDirty: false }))
-        );
+        )).filter((row) => !isBlankRowData(row.data));
 
         for (const row of emRowStates) {
           const rowData: Record<string, unknown> = { ...row.data, experiment_material_id: newEmId };
@@ -1366,7 +1499,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
       case "material_state": return ((emFirst?.material_state as Record<string, unknown>)?.[def.pkField] as string) ?? null;
       case "material": return (((emFirst?.material_state as Record<string, unknown>)?.material as Record<string, unknown>)?.[def.pkField] as string) ?? null;
       case "project": return (deepData["project"] as Record<string, unknown> | null)?.project_id as string ?? null;
-      default: return null;
+      default: return (extractFromDeepRef(nodeKey)?.[def.pkField] as string) ?? null;
     }
   };
 
@@ -1437,26 +1570,44 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
             </Box>
           ) : def.isArray ? (
             // Array node
-            (node?.rows ?? []).length === 0 ? (
-              <Typography variant="caption" color="text.secondary">No data found in main DB.</Typography>
-            ) : (
-              (node?.rows ?? []).map((row, idx) => (
-                <Box key={idx} sx={{ mb: 1.5, p: 1.5, border: "1px dashed", borderColor: "divider", borderRadius: 1 }}>
-                  <Typography variant="caption" color="text.secondary" sx={{ mb: 1, display: "block" }}>
-                    Row {idx + 1} {row.dirty ? " — modified" : ""}
-                  </Typography>
-                  <FieldGrid
-                    fields={getNodeFields(nodeKey)}
-                    data={row.data}
-                    onChange={(k, v) => handleArrayChange(nodeKey, idx, k, v)}
-                  />
-                  {/* Child nodes for each array row: only shown for optics_group */}
-                  {nodeKey === "optics_group" && idx === 0 && def.children?.map((ck) =>
-                    renderNode(ck, 0)
-                  )}
-                </Box>
-              ))
-            )
+            <>
+              <Box sx={{ display: "flex", justifyContent: "flex-end", mb: 1.5 }}>
+                <Button size="small" variant="outlined" onClick={() => addArrayRow(nodeKey)}>
+                  Add row
+                </Button>
+              </Box>
+              {(node?.rows ?? []).length === 0 ? (
+                <Typography variant="caption" color="text.secondary">No rows yet.</Typography>
+              ) : (
+                (node?.rows ?? []).map((row, idx) => (
+                  <Box key={idx} sx={{ mb: 1.5, p: 1.5, border: "1px dashed", borderColor: "divider", borderRadius: 1 }}>
+                    <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 1 }}>
+                      <Typography variant="caption" color="text.secondary">
+                        Row {idx + 1} {row.dirty ? " — modified" : ""}
+                      </Typography>
+                      <Button
+                        size="small"
+                        color="error"
+                        variant="outlined"
+                        startIcon={<DeleteOutlineRoundedIcon fontSize="small" />}
+                        onClick={() => removeArrayRow(nodeKey, idx)}
+                      >
+                        Delete
+                      </Button>
+                    </Box>
+                    <FieldGrid
+                      fields={getNodeFields(nodeKey)}
+                      data={row.data}
+                      onChange={(k, v) => handleArrayChange(nodeKey, idx, k, v)}
+                    />
+                    {/* Child nodes for each array row: only shown for optics_group */}
+                    {nodeKey === "optics_group" && idx === 0 && def.children?.map((ck) =>
+                      renderNode(ck, 0)
+                    )}
+                  </Box>
+                ))
+              )}
+            </>
           ) : (
             <>
               {/* Sub-node ID change (for non-top-level nodes that have a parent FK) */}
@@ -1472,7 +1623,12 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
                     size="small"
                     variant="outlined"
                     startIcon={<EditIcon fontSize="small" />}
-                    onClick={() => openPicker(def.pkField, (v) => handleSubFkChange(nodeKey, v))}
+                    onClick={() => openPicker(
+                      def.pkField,
+                      (v) => { void handleSubFkChange(nodeKey, v); },
+                      MAIN_CREATE_PATH[def.table]?.startsWith("dyn-params/")
+                        ? `/api/masters/${MAIN_CREATE_PATH[def.table]}` : undefined,
+                    )}
                     sx={{ flexShrink: 0 }}
                   >
                     Select ID
@@ -1585,46 +1741,64 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
                     </Divider>
                     {def.isArray ? (
                       // Array node (experiment_material)
-                      (node?.rows ?? []).length === 0 ? (
-                        <Typography variant="caption" color="text.secondary">No rows.</Typography>
-                      ) : (
-                        (node?.rows ?? []).map((row, idx) => {
-                          const msData = row.data["material_state"] as Record<string, unknown> | null;
-                          const matData = msData ? (msData["material"] as Record<string, unknown> | null) : null;
-                          return (
-                            <Box key={idx} sx={{ mb: 1.5, p: 1.5, border: "1px dashed", borderColor: "divider", borderRadius: 1 }}>
-                              <Typography variant="caption" color="text.secondary" sx={{ mb: 1, display: "block" }}>
-                                Row {idx + 1}{row.dirty ? " — modified" : ""}
-                              </Typography>
-                              <FieldGrid
-                                fields={getNodeFields(nodeKey).filter(f => f.key !== "material_state_id")}
-                                data={row.data}
-                                onChange={(k, v) => handleArrayChange(nodeKey, idx, k, v)}
-                              />
-                              {msData && (
-                                <Box sx={{ mt: 1, ml: 1, pl: 1.5, borderLeft: "2px solid", borderColor: "divider" }}>
-                                  <Typography variant="caption" color="text.secondary" fontWeight={600} sx={{ display: "block", mb: 0.5 }}>Material State</Typography>
-                                  <FieldGrid
-                                    fields={getNodeFields("material_state")}
-                                    data={msData}
-                                    onChange={(k, v) => handleNestedChange("experiment_material", idx, ["material_state"], k, v)}
-                                  />
-                                  {matData && (
-                                    <Box sx={{ mt: 1, ml: 1, pl: 1.5, borderLeft: "2px solid", borderColor: "divider" }}>
-                                      <Typography variant="caption" color="text.secondary" fontWeight={600} sx={{ display: "block", mb: 0.5 }}>Material</Typography>
-                                      <FieldGrid
-                                        fields={getNodeFields("material")}
-                                        data={matData}
-                                        onChange={(k, v) => handleNestedChange("experiment_material", idx, ["material_state", "material"], k, v)}
-                                      />
-                                    </Box>
-                                  )}
+                      <>
+                        <Box sx={{ display: "flex", justifyContent: "flex-end", mb: 1.5 }}>
+                          <Button size="small" variant="outlined" onClick={() => addArrayRow(nodeKey)}>
+                            Add row
+                          </Button>
+                        </Box>
+                        {(node?.rows ?? []).length === 0 ? (
+                          <Typography variant="caption" color="text.secondary">No rows.</Typography>
+                        ) : (
+                          (node?.rows ?? []).map((row, idx) => {
+                            const msData = row.data["material_state"] as Record<string, unknown> | null;
+                            const matData = msData ? (msData["material"] as Record<string, unknown> | null) : null;
+                            return (
+                              <Box key={idx} sx={{ mb: 1.5, p: 1.5, border: "1px dashed", borderColor: "divider", borderRadius: 1 }}>
+                                <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 1 }}>
+                                  <Typography variant="caption" color="text.secondary">
+                                    Row {idx + 1}{row.dirty ? " — modified" : ""}
+                                  </Typography>
+                                  <Button
+                                    size="small"
+                                    color="error"
+                                    variant="outlined"
+                                    startIcon={<DeleteOutlineRoundedIcon fontSize="small" />}
+                                    onClick={() => removeArrayRow(nodeKey, idx)}
+                                  >
+                                    Delete
+                                  </Button>
                                 </Box>
-                              )}
-                            </Box>
-                          );
-                        })
-                      )
+                                <FieldGrid
+                                  fields={getNodeFields(nodeKey).filter(f => f.key !== "material_state_id")}
+                                  data={row.data}
+                                  onChange={(k, v) => handleArrayChange(nodeKey, idx, k, v)}
+                                />
+                                {msData && (
+                                  <Box sx={{ mt: 1, ml: 1, pl: 1.5, borderLeft: "2px solid", borderColor: "divider" }}>
+                                    <Typography variant="caption" color="text.secondary" fontWeight={600} sx={{ display: "block", mb: 0.5 }}>Material State</Typography>
+                                    <FieldGrid
+                                      fields={getNodeFields("material_state")}
+                                      data={msData}
+                                      onChange={(k, v) => handleNestedChange("experiment_material", idx, ["material_state"], k, v)}
+                                    />
+                                    {matData && (
+                                      <Box sx={{ mt: 1, ml: 1, pl: 1.5, borderLeft: "2px solid", borderColor: "divider" }}>
+                                        <Typography variant="caption" color="text.secondary" fontWeight={600} sx={{ display: "block", mb: 0.5 }}>Material</Typography>
+                                        <FieldGrid
+                                          fields={getNodeFields("material")}
+                                          data={matData}
+                                          onChange={(k, v) => handleNestedChange("experiment_material", idx, ["material_state", "material"], k, v)}
+                                        />
+                                      </Box>
+                                    )}
+                                  </Box>
+                                )}
+                              </Box>
+                            );
+                          })
+                        )}
+                      </>
                     ) : (
                       <>
                         <FieldGrid
@@ -1662,6 +1836,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
         <IdPickerDialog
           open={!!pickerField}
           fieldName={pickerField}
+          apiPath={pickerApiPath}
           currentValue={null}
           onClose={() => setPickerField(null)}
           onApply={(id) => {

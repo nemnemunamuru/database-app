@@ -221,8 +221,6 @@ def get_experiment_detail(experiment_id: str, db: Session = Depends(get_db)):
                 .joinedload(TrajectorySet.main_trajectory).joinedload(MainTrajectory.line_parameter),
             joinedload(Experiment.welding_condition).joinedload(WeldingCondition.trajectory_set)
                 .joinedload(TrajectorySet.sub_trajectory).joinedload(SubTrajectory.wobbling_parameter),
-            joinedload(Experiment.experiment_material).joinedload(ExperimentMaterial.material_state)
-                .joinedload(MaterialState.material),
             joinedload(Experiment.shielding_condition),
             joinedload(Experiment.result),
             joinedload(Experiment.observation),
@@ -256,7 +254,6 @@ def _to_dict(exp: Experiment) -> dict:
 def _to_detail(exp: Experiment, db) -> dict:
     gs = exp.galvano_system
     wc = exp.welding_condition
-    em = exp.experiment_material
     sc = exp.shielding_condition
     res = exp.result
     obs = exp.observation
@@ -376,29 +373,33 @@ def _to_detail(exp: Experiment, db) -> dict:
             "trajectory_set": ts_data,
         }
 
-    material = None
-    if em:
-        ms = em.material_state
-        mat = ms.material if ms else None
-        material = {
-            "material_role": em.material_role,
-            "remarks": em.remarks,
-            "material_state": {
-                "thickness_mm": ms.thickness_mm,
-                "width_mm": ms.width_mm,
-                "length_mm": ms.length_mm,
-                "surface_condition": ms.surface_condition,
-                "remarks": ms.remarks,
-                "material": {
-                    "material_name": mat.material_name,
-                    "material_class": mat.material_class,
-                    "density_kg_m3": mat.density_kg_m3,
-                    "thermal_conductivity_w_mk": mat.thermal_conductivity_w_mk,
-                    "reflectivity_1070nm": mat.reflectivity_1070nm,
-                    "remarks": mat.remarks,
-                } if mat else None,
-            } if ms else None,
-        }
+    material = []
+    if exp.experiment_material_id:
+        em_rows = db.query(ExperimentMaterial).filter(
+            ExperimentMaterial.experiment_material_id == exp.experiment_material_id
+        ).order_by(ExperimentMaterial.material_role).all()
+        for em in em_rows:
+            ms = em.material_state
+            mat = ms.material if ms else None
+            material.append({
+                "material_role": em.material_role,
+                "remarks": em.remarks,
+                "material_state": {
+                    "thickness_mm": ms.thickness_mm,
+                    "width_mm": ms.width_mm,
+                    "length_mm": ms.length_mm,
+                    "surface_condition": ms.surface_condition,
+                    "remarks": ms.remarks,
+                    "material": {
+                        "material_name": mat.material_name,
+                        "material_class": mat.material_class,
+                        "density_kg_m3": mat.density_kg_m3,
+                        "thermal_conductivity_w_mk": mat.thermal_conductivity_w_mk,
+                        "reflectivity_1070nm": mat.reflectivity_1070nm,
+                        "remarks": mat.remarks,
+                    } if mat else None,
+                } if ms else None,
+            })
 
     shielding = None
     if sc:

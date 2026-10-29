@@ -1,33 +1,24 @@
 import os
-from pathlib import Path
+import sys
+import mimetypes
+import time
 
-# mimetypes に依存せず直接指定（Windows レジストリ問題を回避）
-_MIME: dict[str, str] = {
-    ".html": "text/html",
-    ".js":   "application/javascript",
-    ".mjs":  "application/javascript",
-    ".css":  "text/css",
-    ".json": "application/json",
-    ".svg":  "image/svg+xml",
-    ".png":  "image/png",
-    ".jpg":  "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".ico":  "image/x-icon",
-    ".woff": "font/woff",
-    ".woff2":"font/woff2",
-    ".ttf":  "font/ttf",
-    ".eot":  "application/vnd.ms-fontobject",
-    ".map":  "application/json",
-}
-
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from backend.database import init_db
 from backend.settings_database import init_settings_db
 from backend.routers import experiments, masters, io, settings, docs, projects, chat
 from backend.routers import db_config, oct
+
+# Static asset MIME mappings must not depend on per-machine Windows registry data.
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/javascript", ".mjs")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("application/wasm", ".wasm")
 
 app = FastAPI(title="Laser Experiment Database API")
 
@@ -54,6 +45,21 @@ def favicon():
     return Response(status_code=204)
 
 
+@app.post("/api/desktop/heartbeat", include_in_schema=False)
+def desktop_heartbeat():
+    if getattr(app.state, "desktop_mode", False):
+        app.state.desktop_last_seen = time.monotonic()
+    return {"ok": True}
+
+
+@app.post("/api/desktop/close", include_in_schema=False)
+def desktop_close():
+    if not getattr(app.state, "desktop_mode", False):
+        raise HTTPException(status_code=404, detail="Desktop mode is not active")
+    app.state.desktop_close_requested = True
+    return {"ok": True}
+
+
 app.include_router(experiments.router, prefix="/api/experiments", tags=["experiments"])
 app.include_router(masters.router, prefix="/api/masters", tags=["masters"])
 app.include_router(io.router, prefix="/api/io", tags=["io"])
@@ -64,22 +70,21 @@ app.include_router(db_config.router, prefix="/api/db", tags=["db"])
 app.include_router(chat.router, prefix="/api/chat", tags=["chat"])
 app.include_router(oct.router, prefix="/api/oct", tags=["oct"])
 
-# Serve built React app if frontend/dist exists (production / deployed mode)
-_dist = Path(__file__).parent.parent / "frontend" / "dist"
-if _dist.exists():
-    @app.get("/", include_in_schema=False)
-    def root():
-        return FileResponse(str(_dist / "index.html"), media_type="text/html")
 
-    @app.get("/{full_path:path}", include_in_schema=False)
-    def serve_spa(full_path: str):
-        file = _dist / full_path
-        if file.is_file():
-            media_type = _MIME.get(file.suffix.lower(), "application/octet-stream")
-            return FileResponse(str(file), media_type=media_type)
-        return FileResponse(str(_dist / "index.html"), media_type="text/html")
-else:
-    @app.get("/")
-    def root():
-        return {"message": "Laser Experiment Database API is running"}
+def _frontend_dist_dir() -> str:
+    base_dir = getattr(sys, "_MEIPASS", os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+    return os.path.join(base_dir, "frontend", "dist")
+
+
+@app.get("/")
+def root():
+    index_path = os.path.join(_frontend_dist_dir(), "index.html")
+    if os.path.isfile(index_path):
+        return FileResponse(index_path)
+    return {"message": "Laser Experiment Database API is running"}
+
+
+_FRONTEND_DIST = _frontend_dist_dir()
+if os.path.isdir(_FRONTEND_DIST):
+    app.mount("/", StaticFiles(directory=_FRONTEND_DIST, html=True), name="frontend")
 

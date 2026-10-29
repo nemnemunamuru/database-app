@@ -9,6 +9,7 @@ import UndoIcon from "@mui/icons-material/Undo";
 import AccountCircleIcon from "@mui/icons-material/AccountCircle";
 import AdminPanelSettingsIcon from "@mui/icons-material/AdminPanelSettings";
 import SmartToyIcon from "@mui/icons-material/SmartToy";
+import CloseIcon from "@mui/icons-material/Close";
 import NewProjectPage from "./pages/NewProjectPage";
 import ExperimentPage from "./pages/ExperimentPage";
 import MasterPage from "./pages/MasterPage";
@@ -34,11 +35,21 @@ function AppContent() {
   const { canUndo, undoLabel, executeUndo } = useUndo();
   const { isOctWaiting } = useOct();
   const isAdmin = role === "administrator";
+  const isDesktopApp = new URLSearchParams(window.location.search).get("desktop") === "1";
 
   useEffect(() => {
     settingsApi.get("theme_mode").then(r => {
       if (r.data.value === "dark") setDarkMode(true);
     }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const sendHeartbeat = () => {
+      fetch("/api/desktop/heartbeat", { method: "POST" }).catch(() => {});
+    };
+    sendHeartbeat();
+    const timer = window.setInterval(sendHeartbeat, 10000);
+    return () => window.clearInterval(timer);
   }, []);
 
   const handleRoleIconClick = () => {
@@ -76,6 +87,14 @@ function AppContent() {
   const handleToggleDark = (val: boolean) => {
     setDarkMode(val);
     settingsApi.set("theme_mode", val ? "dark" : "light").catch(() => {});
+  };
+
+  const handleCloseDesktop = async () => {
+    try {
+      await fetch("/api/desktop/close", { method: "POST" });
+    } finally {
+      window.close();
+    }
   };
 
   return (
@@ -116,6 +135,17 @@ function AppContent() {
             >
               {isAdmin ? <AdminPanelSettingsIcon /> : <AccountCircleIcon />}
             </IconButton>
+            {isDesktopApp && (
+              <IconButton
+                color="inherit"
+                onClick={handleCloseDesktop}
+                title="Close application"
+                aria-label="Close application"
+                sx={{ ml: 0.5 }}
+              >
+                <CloseIcon />
+              </IconButton>
+            )}
           </Toolbar>
           <Tabs
             value={mainTab}

@@ -32,6 +32,10 @@ export interface ReportConfig {
   layout_mode: "sectioned" | "combined_by_experiment";
   chart_columns: number;
   chart_width: number;
+  chart_grouping: "same_experiment_only" | "same_experiment" | "chart_priority";
+  optical_fields: string[] | null;
+  experiment_fields: string[] | null;
+  ai_discussion_enabled: boolean;
 }
 
 export const projectsApi = {
@@ -76,8 +80,14 @@ export const projectsApi = {
   exportDb: (id: string) =>
     `/api/projects/${id}/export/db`,
 
-  exportCsv: (id: string) =>
-    `/api/projects/${id}/export/csv`,
+  exportColumns: (id: string) =>
+    api.get<{ columns: string[] }>(`/api/projects/${id}/export/columns`),
+
+  exportCsv: (id: string, columns: string[]) =>
+    api.get(`/api/projects/${id}/export/csv`, {
+      params: { columns: columns.join(",") },
+      responseType: "blob",
+    }),
 
   reportMd: (id: string) =>
     `/api/projects/${id}/report/md`,
@@ -90,6 +100,9 @@ export const projectsApi = {
 
   putReportConfig: (id: string, config: ReportConfig) =>
     api.put<ReportConfig>(`/api/projects/${id}/report/config`, config),
+
+  reportDiscussion: (id: string, charts: { section: string; title: string; filename: string }[]) =>
+    api.post<{ discussion: string }>(`/api/projects/${id}/report/discussion`, { charts }),
 
   importDb: (file: File) => {
     const form = new FormData();

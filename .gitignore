@@ -6,6 +6,9 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+package-out/
+package-build/
+release/
 
 # uv
 .python-version

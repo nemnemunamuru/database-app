@@ -88,6 +88,106 @@ def _resolve_dyn_param(slug: str) -> tuple[type, str]:
     return entry
 
 
+def _resource_models() -> dict[str, tuple[type, str | None]]:
+    models: dict[str, tuple[type, str | None]] = {
+        "materials": (Material, None),
+        "material-states": (MaterialState, None),
+        "laser-beams": (LaserBeam, "laser_beam_id"),
+        "laser-devices": (LaserDevice, None),
+        "ftheta": (Ftheta, None),
+        "optics": (Optics, "optics_id"),
+        "doe": (Doe, None),
+        "galvano-systems": (GalvanoSystem, None),
+        "welding-conditions": (WeldingCondition, None),
+        "shielding-conditions": (ShieldingCondition, None),
+        "results": (Result, None),
+        "observations": (Observation, None),
+        "files": (File, None),
+        "experiment-materials": (ExperimentMaterial, "experiment_material_id"),
+        "experiments": (Experiment, None),
+        "line-parameters": (LineParameter, None),
+        "main-trajectories": (MainTrajectory, None),
+        "wobbling-parameters": (WobblingParameter, None),
+        "sub-trajectories": (SubTrajectory, None),
+        "trajectory-sets": (TrajectorySet, None),
+        "projects": (Project, None),
+    }
+    for slug, (model, _) in _dyn_param_models().items():
+        models[f"dyn-params/{slug.replace('_', '-')}"] = (model, None)
+    return models
+
+
+_MANUAL_REFS: dict[tuple[type, str], list[tuple[type, str]]] = {
+    (LaserBeam, "laser_beam_id"): [(LaserDevice, "laser_beam_id")],
+    (Optics, "optics_id"): [(GalvanoSystem, "optics_id")],
+    (ExperimentMaterial, "experiment_material_id"): [(Experiment, "experiment_material_id")],
+    (CircleParameter, "main_trajectory_type_parameter_id"): [(MainTrajectory, "main_trajectory_parameter_id")],
+    (LineParameter, "main_trajectory_type_parameter_id"): [(MainTrajectory, "main_trajectory_parameter_id")],
+    (SpiralParameter, "main_trajectory_type_parameter_id"): [(MainTrajectory, "main_trajectory_parameter_id")],
+    (EightParameter, "sub_trajectory_type_parameter_id"): [(SubTrajectory, "sub_trajectory_parameter_id")],
+    (RasterParameter, "sub_trajectory_type_parameter_id"): [(SubTrajectory, "sub_trajectory_parameter_id")],
+    (WobblingParameter, "sub_trajectory_type_parameter_id"): [(SubTrajectory, "sub_trajectory_parameter_id")],
+}
+
+
+def _identity_col(model, group_col: str | None = None):
+    if group_col:
+        return getattr(model, group_col)
+    pk_cols = list(model.__table__.primary_key.columns)
+    if len(pk_cols) != 1:
+        raise HTTPException(400, "Unsupported composite primary key for unused cleanup")
+    return getattr(model, pk_cols[0].name)
+
+
+def _referencing_columns(target_model, target_col_name: str) -> list[tuple[type, str]]:
+    refs: list[tuple[type, str]] = list(_MANUAL_REFS.get((target_model, target_col_name), []))
+    seen = {(model, col) for model, col in refs}
+    for mapper in Base.registry.mappers:
+        model = mapper.class_
+        for col in model.__table__.columns:
+            for fk in col.foreign_keys:
+                if fk.column.table.name == target_model.__table__.name and fk.column.name == target_col_name:
+                    key = (model, col.name)
+                    if key not in seen:
+                        refs.append(key)
+                        seen.add(key)
+    return refs
+
+
+def _unused_ids(resource: str, db: Session) -> tuple[type, str | None, str, list[str]]:
+    model_info = _resource_models().get(resource)
+    if not model_info:
+        raise HTTPException(404, f"Unsupported master resource: {resource}")
+
+    model, group_col = model_info
+    identity = _identity_col(model, group_col)
+    target_col_name = identity.property.columns[0].name
+    refs = _referencing_columns(model, target_col_name)
+
+    ids = [row[0] for row in db.query(identity).filter(identity.isnot(None)).distinct().all()]
+    unused: list[str] = []
+    for value in ids:
+        if all(db.query(ref_model).filter(getattr(ref_model, ref_col) == value).first() is None for ref_model, ref_col in refs):
+            unused.append(value)
+    return model, group_col, target_col_name, unused
+
+
+@router.get("/unused/{resource:path}/preview")
+def preview_unused_master_rows(resource: str, db: Session = Depends(get_db)):
+    _, _, target_col, ids = _unused_ids(resource, db)
+    return {"resource": resource, "identity_column": target_col, "count": len(ids), "ids": ids[:100]}
+
+
+@router.delete("/unused/{resource:path}")
+def delete_unused_master_rows(resource: str, db: Session = Depends(get_db)):
+    model, group_col, target_col, ids = _unused_ids(resource, db)
+    if ids:
+        identity = _identity_col(model, group_col)
+        db.query(model).filter(identity.in_(ids)).delete(synchronize_session=False)
+        db.commit()
+    return {"resource": resource, "identity_column": target_col, "deleted": len(ids), "ids": ids[:100]}
+
+
 # ── Material ──────────────────────────────────────────────────────────────────
 
 @router.get("/materials")
@@ -663,17 +763,11 @@ def get_trajectory_set_detail(item_id: str, db: Session = Depends(get_db)):
         raise HTTPException(404)
     result = _row(ts)
     if ts.main_trajectory:
-        mt = ts.main_trajectory
-        mt_data = _row(mt)
-        mt_data["line_parameter"] = _row(mt.line_parameter) if mt.line_parameter else None
-        result["main_trajectory"] = mt_data
+        result["main_trajectory"] = get_main_trajectory_detail(ts.main_trajectory_id, db)
     else:
         result["main_trajectory"] = None
     if ts.sub_trajectory:
-        st = ts.sub_trajectory
-        st_data = _row(st)
-        st_data["wobbling_parameter"] = _row(st.wobbling_parameter) if st.wobbling_parameter else None
-        result["sub_trajectory"] = st_data
+        result["sub_trajectory"] = get_sub_trajectory_detail(ts.sub_trajectory_id, db)
     else:
         result["sub_trajectory"] = None
     return result
@@ -796,25 +890,140 @@ def delete_project_master(item_id: str, db: Session = Depends(get_db)):
 
 # ── ExperimentMaterial ───────────────────────────────────────────────────────
 
+def _trajectory_detail(item, parent: str, db: Session) -> dict:
+    result = _row(item)
+    type_name = str(getattr(item, f"{parent}_trajectory_type") or "").lower()
+    fallback = "line" if parent == "main" else "wobbling"
+    table_name = f"{type_name or fallback}_parameter"
+    entry = _dyn_param_models().get(table_name)
+    if not entry:
+        table_name = f"{fallback}_parameter"
+        entry = _dyn_param_models()[table_name]
+    model, _ = entry
+    parameter_id = getattr(item, f"{parent}_trajectory_parameter_id")
+    parameter = db.get(model, parameter_id) if parameter_id else None
+    result[table_name] = _row(parameter) if parameter else None
+    return result
+
+
+@router.get("/main-trajectories/{item_id}/detail")
+def get_main_trajectory_detail(item_id: str, db: Session = Depends(get_db)):
+    item = db.get(MainTrajectory, item_id)
+    if not item:
+        raise HTTPException(404, "Not found")
+    return _trajectory_detail(item, "main", db)
+
+
+@router.get("/sub-trajectories/{item_id}/detail")
+def get_sub_trajectory_detail(item_id: str, db: Session = Depends(get_db)):
+    item = db.get(SubTrajectory, item_id)
+    if not item:
+        raise HTTPException(404, "Not found")
+    return _trajectory_detail(item, "sub", db)
+
+
+@router.get("/welding-conditions/{item_id}/detail")
+def get_welding_condition_detail(item_id: str, db: Session = Depends(get_db)):
+    item = db.get(WeldingCondition, item_id)
+    if not item:
+        raise HTTPException(404, "Not found")
+    result = _row(item)
+    result["trajectory_set"] = (
+        get_trajectory_set_detail(item.trajectory_set_id, db) if item.trajectory_set_id else None
+    )
+    return result
+
+
+@router.get("/material-states/{item_id}/detail")
+def get_material_state_detail(item_id: str, db: Session = Depends(get_db)):
+    item = db.get(MaterialState, item_id)
+    if not item:
+        raise HTTPException(404, "Not found")
+    result = _row(item)
+    result["material"] = _row(item.material) if item.material else None
+    return result
+
+
+@router.get("/experiment-materials/{item_id}/detail")
+def get_experiment_material_detail(item_id: str, db: Session = Depends(get_db)):
+    items = (db.query(ExperimentMaterial)
+             .filter(ExperimentMaterial.experiment_material_id == item_id)
+             .order_by(ExperimentMaterial.material_role).all())
+    if not items:
+        raise HTTPException(404, "Not found")
+    result = []
+    for item in items:
+        row = _row(item)
+        row["material_state"] = (
+            get_material_state_detail(item.material_state_id, db) if item.material_state_id else None
+        )
+        result.append(row)
+    return result
+
+
 @router.get("/experiment-materials")
 def list_experiment_materials(db: Session = Depends(get_db)):
-    return _list_all(ExperimentMaterial, db)
+    return [_experiment_material_row(r) for r in db.query(ExperimentMaterial).order_by(ExperimentMaterial.experiment_material_id, ExperimentMaterial.material_role).all()]
+
+
+def _experiment_material_row(item) -> dict:
+    row = _row(item)
+    row["_id"] = f"{item.experiment_material_id}~{item.material_role}"
+    return row
+
+
+def _decode_experiment_material_id(encoded: str):
+    parts = encoded.split("~", 1)
+    if len(parts) != 2:
+        raise HTTPException(400, "Invalid experiment_material id format (expected experiment_material_id~material_role)")
+    return parts[0], parts[1]
 
 @router.get("/experiment-materials/{item_id}")
 def get_experiment_material(item_id: str, db: Session = Depends(get_db)):
-    return _get_one(ExperimentMaterial, "experiment_material_id", item_id, db)
+    em_id, role = _decode_experiment_material_id(item_id)
+    item = db.get(ExperimentMaterial, (em_id, role))
+    if not item:
+        raise HTTPException(status_code=404, detail="Not found")
+    return _experiment_material_row(item)
 
 @router.post("/experiment-materials", status_code=201)
 def create_experiment_material(body: dict = Body(...), db: Session = Depends(get_db)):
-    return _create_one(ExperimentMaterial, "experiment_material_id", body, db)
+    body.pop("_id", None)
+    experiment_material_id = body.pop("experiment_material_id", None) or str(uuid.uuid4())
+    material_role = body.get("material_role")
+    if not material_role:
+        raise HTTPException(400, "material_role is required")
+    if db.get(ExperimentMaterial, (experiment_material_id, material_role)):
+        raise HTTPException(409, "ExperimentMaterial row already exists")
+    filtered = {k: v for k, v in body.items() if hasattr(ExperimentMaterial, k)}
+    item = ExperimentMaterial(experiment_material_id=experiment_material_id, **filtered)
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return _experiment_material_row(item)
 
 @router.put("/experiment-materials/{item_id}")
 def update_experiment_material(item_id: str, body: dict = Body(...), db: Session = Depends(get_db)):
-    return _update_one(ExperimentMaterial, "experiment_material_id", item_id, body, db)
+    em_id, role = _decode_experiment_material_id(item_id)
+    item = db.get(ExperimentMaterial, (em_id, role))
+    if not item:
+        raise HTTPException(status_code=404, detail="Not found")
+    body.pop("_id", None)
+    for k, v in body.items():
+        if k not in ("experiment_material_id", "material_role") and hasattr(item, k):
+            setattr(item, k, v)
+    db.commit()
+    db.refresh(item)
+    return _experiment_material_row(item)
 
 @router.delete("/experiment-materials/{item_id}", status_code=204)
 def delete_experiment_material(item_id: str, db: Session = Depends(get_db)):
-    _delete_one(ExperimentMaterial, "experiment_material_id", item_id, db)
+    em_id, role = _decode_experiment_material_id(item_id)
+    item = db.get(ExperimentMaterial, (em_id, role))
+    if not item:
+        raise HTTPException(status_code=404, detail="Not found")
+    db.delete(item)
+    db.commit()
 
 
 # ── Experiment ───────────────────────────────────────────────────────────────

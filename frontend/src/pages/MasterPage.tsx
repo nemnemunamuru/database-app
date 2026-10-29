@@ -645,6 +645,7 @@ async function buildProjectTree(item: any): Promise<TItem[]> {
 }
 
 const EXPERIMENT_MATERIAL_FIELDS: FieldDef[] = [
+  { key: "experiment_material_id", label: "experiment_material_id", type: "text" },
   {
     key: "material_state_id", label: "material_state_id", type: "fk", hideInTable: true,
     fkApi: materialStatesApi, fkPk: "material_state_id",
@@ -866,7 +867,7 @@ export default function MasterPage() {
             <Tab label="MATERIAL_STATE" />
             <Tab label="MATERIAL" />
           </Tabs>
-          <Box sx={{ display: subTab2 === 0 ? "" : "none" }}><EntityCrud title="EXPERIMENT_MATERIAL" fields={EXPERIMENT_MATERIAL_FIELDS} pkField="experiment_material_id" api={experimentMaterialsApi} expandable buildTree={buildExperimentMaterialTree} /></Box>
+          <Box sx={{ display: subTab2 === 0 ? "" : "none" }}><EntityCrud title="EXPERIMENT_MATERIAL" fields={EXPERIMENT_MATERIAL_FIELDS} pkField="_id" api={experimentMaterialsApi} expandable buildTree={buildExperimentMaterialTree} /></Box>
           <Box sx={{ display: subTab2 === 1 ? "" : "none" }}><EntityCrud title="MATERIAL_STATE" fields={MATERIAL_STATE_FIELDS} pkField="material_state_id" api={materialStatesApi} expandable buildTree={buildMaterialStateTree} /></Box>
           <Box sx={{ display: subTab2 === 2 ? "" : "none" }}><EntityCrud title="MATERIAL" fields={MATERIAL_FIELDS} pkField="material_id" api={materialsApi} expandable buildTree={buildMaterialTree} /></Box>
         </Box>

@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter, Body, HTTPException
 
 from backend.database import DB_DIR, MASTER_DB
+from backend.settings_database import Setting, SessionLocal
 
 router = APIRouter()
 
@@ -41,6 +42,24 @@ SQLite データベースに対してクエリを実行し、ユーザーの質�
 
 手順: まず get_schema でスキーマを確認し、query_sql で SELECT クエリを実行して回答する。
 SELECT のみ使用（INSERT/UPDATE/DELETE は禁止）。最終回答は日本語で。"""
+
+
+def _get_system_prompt() -> str:
+    db = SessionLocal()
+    try:
+        setting = db.get(Setting, "px_ai_system_prompt")
+        return setting.value if setting and setting.value else _SYSTEM_PROMPT
+    finally:
+        db.close()
+
+
+def _get_api_key() -> str:
+    db = SessionLocal()
+    try:
+        setting = db.get(Setting, "px_ai_api_key")
+        return setting.value if setting and setting.value else os.getenv("PX_AI_API_KEY", "")
+    finally:
+        db.close()
 
 
 def _list_dbs_labeled() -> list[dict]:
@@ -86,7 +105,7 @@ def _ask_pxai(question: str, db_full_path: str, history: list[dict] | None = Non
         from langchain_core.messages import HumanMessage, AIMessage
         from langgraph.prebuilt import create_react_agent
 
-    api_key    = os.getenv("PX_AI_API_KEY", "")
+    api_key    = _get_api_key()
     deployment = deployment or os.getenv("PX_AI_DEPLOYMENT", DEFAULT_MODEL)
 
     if not api_key or api_key.startswith("your-"):
@@ -120,7 +139,7 @@ def _ask_pxai(question: str, db_full_path: str, history: list[dict] | None = Non
         agent = create_react_agent(
             model=llm,
             tools=[get_schema, query_sql],
-            prompt=_SYSTEM_PROMPT,
+            prompt=_get_system_prompt(),
         )
 
     # Build message list: history + current question

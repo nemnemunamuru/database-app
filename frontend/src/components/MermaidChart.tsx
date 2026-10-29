@@ -30,6 +30,175 @@ function ZoomControls() {
   );
 }
 
+function highlightRoleColumns(svgEl: SVGSVGElement) {
+  const svgNs = "http://www.w3.org/2000/svg";
+  const hostEl = svgEl.parentElement;
+  const highlightKeys = new Set<string>();
+  svgEl.querySelectorAll('[data-role-highlight="true"]').forEach((el) => el.remove());
+  hostEl?.querySelectorAll('[data-role-overlay="true"]').forEach((el) => el.remove());
+  if (hostEl) hostEl.style.position = "relative";
+
+  const addSvgBackplate = (anchorEl: SVGGraphicsElement, padX: number, padY: number) => {
+    const box = anchorEl.getBBox();
+    if (box.width <= 0 || box.height <= 0) return false;
+
+    const key = [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)].join(":");
+    if (highlightKeys.has(key)) return true;
+    highlightKeys.add(key);
+
+    const rect = document.createElementNS(svgNs, "rect");
+    rect.setAttribute("data-role-highlight", "true");
+    rect.setAttribute("x", String(box.x - padX));
+    rect.setAttribute("y", String(box.y - padY));
+    rect.setAttribute("width", String(box.width + padX * 2));
+    rect.setAttribute("height", String(box.height + padY * 2));
+    rect.setAttribute("rx", "4");
+    rect.setAttribute("fill", "#fff59d");
+    rect.setAttribute("stroke", "#fdd835");
+    rect.setAttribute("stroke-width", "1");
+    rect.setAttribute("opacity", "0.95");
+    anchorEl.parentElement?.insertBefore(rect, anchorEl);
+    return true;
+  };
+
+  const parseTranslate = (value: string | null) => {
+    const match = value?.match(/translate\(\s*([-0-9.]+)[ ,]+([-0-9.]+)\s*\)/);
+    if (!match) return null;
+    return { x: Number(match[1]), y: Number(match[2]) };
+  };
+
+  const colorRoleRow = (foreignObjectEl: SVGGraphicsElement) => {
+    const labelGroup = foreignObjectEl.closest("g.label") as SVGGElement | null;
+    const entityGroup = foreignObjectEl.closest("g.node") as SVGGElement | null;
+    const labelPos = parseTranslate(labelGroup?.getAttribute("transform") ?? null);
+    if (!labelGroup || !entityGroup || !labelPos) return false;
+
+    const roleY = labelPos.y + foreignObjectEl.getBBox().height / 2;
+    const rowGroup = Array.from(entityGroup.querySelectorAll<SVGGElement>('g[class^="row-rect"]'))
+      .find((group) => {
+        const box = group.getBBox();
+        return roleY >= box.y && roleY <= box.y + box.height;
+      });
+    if (!rowGroup) return false;
+
+    const fillShape = rowGroup.querySelector<SVGGraphicsElement>('path[fill]:not([fill="none"]), rect[fill]:not([fill="none"])');
+    if (fillShape) {
+      fillShape.style.setProperty("fill", "#fff59d", "important");
+      fillShape.style.setProperty("fill-opacity", "1", "important");
+    }
+    rowGroup.querySelectorAll<SVGGraphicsElement>('path[stroke]:not([stroke="none"]), rect[stroke]:not([stroke="none"])')
+      .forEach((line) => line.style.setProperty("stroke", "#fdd835", "important"));
+
+    Array.from(entityGroup.querySelectorAll<SVGGElement>("g.label"))
+      .filter((group) => {
+        const pos = parseTranslate(group.getAttribute("transform"));
+        return pos ? Math.abs(pos.y - labelPos.y) < 1 : false;
+      })
+      .forEach((group) => {
+        group.querySelectorAll<SVGForeignObjectElement>("foreignObject").forEach((el) => {
+          const originalWidth = el.getAttribute("data-role-original-width") ?? el.getAttribute("width");
+          if (originalWidth) el.setAttribute("data-role-original-width", originalWidth);
+          const width = Number(originalWidth);
+          if (Number.isFinite(width)) el.setAttribute("width", String(width + 24));
+          el.style.setProperty("overflow", "visible", "important");
+        });
+        group.querySelectorAll<HTMLElement>("foreignObject *").forEach((el) => {
+          el.style.setProperty("color", "#111", "important");
+          el.style.setProperty("font-weight", "500", "important");
+          el.style.setProperty("overflow", "visible", "important");
+          el.style.setProperty("max-width", "none", "important");
+        });
+        group.querySelectorAll<SVGElement>("text, tspan").forEach((el) => {
+          el.style.setProperty("fill", "#111", "important");
+          el.style.setProperty("font-weight", "500", "important");
+        });
+      });
+    return true;
+  };
+
+  const roleElements = new Set<Element>();
+  Array.from(svgEl.querySelectorAll("text, tspan, foreignObject *"))
+    .filter((el) => (el.textContent ?? "").includes("_role"))
+    .forEach((el) => roleElements.add(el));
+
+  const walker = document.createTreeWalker(svgEl, NodeFilter.SHOW_TEXT);
+  let textNode = walker.nextNode();
+  while (textNode) {
+    if ((textNode.textContent ?? "").includes("_role") && textNode.parentElement) {
+      roleElements.add(textNode.parentElement);
+    }
+    textNode = walker.nextNode();
+  }
+
+  for (const roleEl of roleElements) {
+    if (roleEl instanceof HTMLElement) {
+      roleEl.style.setProperty("color", "#111", "important");
+      roleEl.style.setProperty("font-weight", "500", "important");
+      roleEl.style.setProperty("overflow", "visible", "important");
+      roleEl.style.setProperty("max-width", "none", "important");
+      const foreignObjectEl = roleEl.closest("foreignObject");
+      if (foreignObjectEl instanceof SVGGraphicsElement) {
+        try {
+          if (!colorRoleRow(foreignObjectEl)) addSvgBackplate(foreignObjectEl, 4, 2);
+        } catch {
+          roleEl.style.setProperty("background-color", "#fff59d", "important");
+        }
+      }
+      continue;
+    }
+
+    if (!(roleEl instanceof SVGGraphicsElement)) continue;
+
+    const anchorEl = roleEl instanceof SVGTSpanElement
+      ? roleEl.closest("text") as SVGGraphicsElement | null
+      : roleEl;
+    if (!anchorEl) continue;
+
+    roleEl.style.setProperty("fill", "#5f4b00", "important");
+    roleEl.style.setProperty("font-weight", "700", "important");
+    anchorEl.style.setProperty("fill", "#5f4b00", "important");
+    anchorEl.style.setProperty("font-weight", "700", "important");
+
+    try {
+      const box = anchorEl.getBBox();
+      const screenBox = anchorEl.getBoundingClientRect();
+
+      const centerX = screenBox.left + screenBox.width / 2;
+      const centerY = screenBox.top + screenBox.height / 2;
+      const containingCells = Array.from(svgEl.querySelectorAll<SVGGraphicsElement>("rect, path, polygon"))
+        .map((el) => {
+          try {
+            return { el, box: el.getBoundingClientRect() };
+          } catch {
+            return null;
+          }
+        })
+        .filter((entry): entry is { el: SVGGraphicsElement; box: DOMRect } => {
+          if (!entry) return false;
+          const b = entry.box;
+          return centerX >= b.left && centerX <= b.right
+            && centerY >= b.top && centerY <= b.bottom
+            && b.width >= screenBox.width * 0.8
+            && b.height >= screenBox.height * 0.8
+            && b.width < screenBox.width * 20
+            && b.height < screenBox.height * 5;
+        })
+        .sort((a, b) => (a.box.width * a.box.height) - (b.box.width * b.box.height));
+      const cell = containingCells[0]?.el;
+      if (cell) {
+        cell.style.setProperty("fill", "#fff176", "important");
+        cell.style.setProperty("fill-opacity", "0.95", "important");
+        cell.style.setProperty("stroke", "#fdd835", "important");
+        continue;
+      }
+
+      addSvgBackplate(anchorEl, 4, 2);
+    } catch {
+      roleEl.style.setProperty("fill", "#fdd835", "important");
+    }
+  }
+}
+
 export default function MermaidChart({ chart, darkMode }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
@@ -61,6 +230,11 @@ export default function MermaidChart({ chart, darkMode }: Props) {
           svgEl.style.height = "auto";
           svgEl.style.maxWidth = "none";
           svgEl.style.minWidth = "1200px";
+          if (/^\s*erDiagram\b/.test(chart)) {
+            highlightRoleColumns(svgEl);
+            requestAnimationFrame(() => highlightRoleColumns(svgEl));
+            window.setTimeout(() => highlightRoleColumns(svgEl), 50);
+          }
         }
       })
       .catch((err: unknown) => {

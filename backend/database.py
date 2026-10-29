@@ -5,7 +5,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, Session
 
 MASTER_DB = "experiment.db"
-DB_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "db"))
+_APP_DATA_DIR = os.getenv("LASER_EXPERIMENT_DATA_DIR")
+DB_DIR = os.path.abspath(_APP_DATA_DIR) if _APP_DATA_DIR else os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "db"))
 CONFIG_PATH = os.path.join(DB_DIR, "config.json")
 
 

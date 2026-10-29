@@ -223,7 +223,7 @@ class ExperimentMaterial(Base):
     __tablename__ = "experiment_material"
     experiment_material_id = Column(String, primary_key=True, default=new_uuid)
     material_state_id = Column(String, ForeignKey("material_state.material_state_id"))
-    material_role = Column(String)
+    material_role = Column(String, primary_key=True)
     remarks = Column(Text)
 
     material_state = relationship("MaterialState", back_populates="experiment_materials")

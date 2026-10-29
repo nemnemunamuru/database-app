@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Box, Button, Divider, Grid, Paper, TextField, Typography,
 } from "@mui/material";
@@ -27,6 +27,10 @@ const EMPTY: Partial<Experiment> = {
 export default function ExperimentForm({ initial, onSaved, onCancel, onSavedAndNext }: Props) {
   const [form, setForm] = useState<Partial<Experiment>>(initial ?? EMPTY);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setForm(initial ? { ...EMPTY, ...initial } : { ...EMPTY });
+  }, [initial]);
 
   const handleChange = (key: keyof Experiment) => (e: React.ChangeEvent<HTMLInputElement>) => {
     setForm((prev) => ({ ...prev, [key]: e.target.value || null }));

@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart TD
-    subgraph Browser["Browser  (localhost:5173)"]
+    subgraph Browser["Browser  (localhost:8000)"]
         subgraph React["React + TypeScript + Vite + MUI"]
             P1[ExperimentPage]
             P2[MasterPage]

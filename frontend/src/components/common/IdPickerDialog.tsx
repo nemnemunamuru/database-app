@@ -106,10 +106,12 @@ interface Props {
   currentValue: string | null;
   onApply: (id: string | null) => void;
   dialogTitle?: string;
+  apiPath?: string;
 }
 
-export function IdPickerDialog({ open, onClose, fieldName, currentValue, onApply, dialogTitle }: Props) {
-  const cfg = FK_CONFIG[fieldName];
+export function IdPickerDialog({ open, onClose, fieldName, currentValue, onApply, dialogTitle, apiPath }: Props) {
+  const baseConfig = FK_CONFIG[fieldName];
+  const cfg = baseConfig && apiPath ? { ...baseConfig, apiPath } : baseConfig;
   const [options, setOptions] = useState<OptionItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [highlighted, setHighlighted] = useState<string | null>(null);
@@ -169,12 +171,12 @@ export function IdPickerDialog({ open, onClose, fieldName, currentValue, onApply
       })
       .catch(() => {})
       .finally(() => setLoading(false));
-  }, [open, fieldName]);
+  }, [open, fieldName, apiPath]);
 
   const handleSingleClick = (opt: OptionItem) => {
     setHighlighted(opt.id);
     // Fetch detail for the selected record
-    const endpointTemplate = DETAIL_ENDPOINT[fieldName];
+    const endpointTemplate = apiPath ? `${apiPath}/{id}` : DETAIL_ENDPOINT[fieldName];
     if (!endpointTemplate) {
       setDetail(buildTree(opt.raw));
       return;
