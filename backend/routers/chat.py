@@ -6,6 +6,7 @@ from fastapi import APIRouter, Body, HTTPException
 
 from backend.database import DB_DIR, MASTER_DB
 from backend.settings_database import Setting, SessionLocal
+from backend.sql_guard import is_select_only
 
 router = APIRouter()
 
@@ -129,6 +130,8 @@ def _ask_pxai(question: str, db_full_path: str, history: list[dict] | None = Non
     @tool
     def query_sql(query: str) -> str:
         """SQLite の SELECT クエリを実行して結果を返します（SELECT のみ）。"""
+        if not is_select_only(query):
+            return "Error: Only SELECT statements are allowed."
         try:
             return db.run(query)
         except Exception as e:

@@ -27,6 +27,8 @@ from langchain_openai import AzureChatOpenAI
 from langchain_community.utilities.sql_database import SQLDatabase
 from langgraph.prebuilt import create_react_agent
 
+from backend.sql_guard import is_select_only
+
 load_dotenv()
 
 # ── DB パス ──────────────────────────────────────────────────────────────────
@@ -112,6 +114,8 @@ def build_agent(verbose: bool = True):
     @tool
     def query_sql(query: str) -> str:
         """SQLite の SELECT クエリを実行し、結果を文字列で返します。SELECT のみ使用可（INSERT/UPDATE/DELETE は禁止）。"""
+        if not is_select_only(query):
+            return "Error: Only SELECT statements are allowed."
         try:
             return db.run(query)
         except Exception as e:
@@ -164,10 +168,13 @@ INSERT/UPDATE/DELETE は絶対に使わないでください。
     ])
 
     query = (sql_prompt | llm | StrOutputParser()).invoke({"question": question})
-    try:
-        result = db.run(query)
-    except Exception as e:
-        result = f"SQL 実行エラー: {e}"
+    if not is_select_only(query):
+        result = "Error: Only SELECT statements are allowed."
+    else:
+        try:
+            result = db.run(query)
+        except Exception as e:
+            result = f"SQL 実行エラー: {e}"
 
     answer = (interpret_prompt | llm | StrOutputParser()).invoke(
         {"question": question, "query": query, "result": result}
