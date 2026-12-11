@@ -13,7 +13,6 @@ import { useOct } from "../../context/OctContext";
 import type { ExperimentDetail } from "../../api/experiments";
 import type { Candidate } from "../masters/EntityCrud";
 import {
-  BoolChip as _BoolChip,
   buildGalvanoSystemSection,
   buildWeldingConditionSection,
   buildExperimentMaterialSection,
@@ -24,13 +23,10 @@ import {
   f as _f,
 } from "../common/detailTreeBuilders";
 
-// ── Tree types ────────────────────────────────────────────────────────────────
+// ── Tree types ───────────────────────────────────────────────────
 export type TItem = { label: React.ReactNode; value?: React.ReactNode; children?: TItem[] };
 
-// Re-export BoolChip from shared location (keeps backward compat for any future imports)
-export const BoolChip = _BoolChip;
-
-export function filterTree(items: TItem[], hideEmpty: boolean): TItem[] {
+function filterTree(items: TItem[], hideEmpty: boolean): TItem[] {
   if (!hideEmpty) return items;
   return items.flatMap(item => {
     if (item.children) {
@@ -156,12 +152,13 @@ export function DetailPanel({
       }
     };
     deactivateServer();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: reset OCT state when the displayed experiment changes
     setRemoteMode(false);
     setOctReceived(false);
     setOctWaiting(false);
     if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
     return deactivateServer;
-  }, [detail.experiment_id]);
+  }, [detail.experiment_id, setOctWaiting]);
 
   // コンポーネントアンマウント時
   useEffect(() => {
@@ -173,7 +170,7 @@ export function DetailPanel({
       setOctWaiting(false);
       if (pollRef.current) clearInterval(pollRef.current);
     };
-  }, []);
+  }, [setOctWaiting]);
 
   // ポーリング
   useEffect(() => {
@@ -192,10 +189,10 @@ export function DetailPanel({
           if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
           onOctReceived?.();
         }
-      } catch (_) {}
+      } catch (_) { /* ignore transient polling errors */ }
     }, 1000);
     return () => { if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; } };
-  }, [remoteMode]);
+  }, [remoteMode, onOctReceived, setOctWaiting]);
 
   const handleActivate = async () => {
     try {
@@ -279,9 +276,14 @@ export function DetailPanel({
 
   return (
     <>
-    <Paper elevation={3} sx={{ p: 1.5, minWidth: 300 }}>
-      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 0.5 }}>
-        <Typography variant="caption" fontFamily="monospace" fontSize={10} color="text.secondary" noWrap sx={{ maxWidth: 180 }}>
+    <Paper elevation={3} sx={{ minWidth: 300 }}>
+      {/* Sticky header: stays reachable even when the tree below is very tall (many copies) */}
+      <Box sx={{
+        position: "sticky", top: 0, zIndex: 2, bgcolor: "background.paper",
+        display: "flex", justifyContent: "space-between", alignItems: "center",
+        px: 1.5, pt: 1.5, pb: 0.5,
+      }}>
+        <Typography variant="caption" color="text.secondary" noWrap sx={{ maxWidth: 180, fontSize: 10, fontFamily: "monospace" }}>
           {detail.experiment_id}
         </Typography>
         <Box sx={{ display: "flex", gap: 0.3, alignItems: "center" }}>
@@ -316,13 +318,15 @@ export function DetailPanel({
           <IconButton size="small" onClick={onClose}><CloseIcon sx={{ fontSize: 14 }} /></IconButton>
         </Box>
       </Box>
-      <Divider sx={{ mb: 1 }} />
-      {sections.map((sec, i) => (
-        <Fragment key={i}>
-          {i > 0 && <Divider sx={{ my: 0.8 }} />}
-          <TreeBlock items={[sec]} depth={0} hideEmpty={hideEmpty} candidatesMap={candidatesMap} />
-        </Fragment>
-      ))}
+      <Divider />
+      <Box sx={{ px: 1.5, pt: 1, pb: 1.5 }}>
+        {sections.map((sec, i) => (
+          <Fragment key={i}>
+            {i > 0 && <Divider sx={{ my: 0.8 }} />}
+            <TreeBlock items={[sec]} depth={0} hideEmpty={hideEmpty} candidatesMap={candidatesMap} />
+          </Fragment>
+        ))}
+      </Box>
     </Paper>
 
     {/* OCT 受信完了 Snackbar */}

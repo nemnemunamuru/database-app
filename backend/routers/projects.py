@@ -18,6 +18,7 @@ import os
 import re
 import uuid
 import html
+import zipfile
 from datetime import datetime
 
 from fastapi import APIRouter, Body, HTTPException, Query, UploadFile, File as FastAPIFile
@@ -27,9 +28,10 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import NullPool
 
-from backend.database import DB_DIR
+from backend.database import DB_DIR, _migrate_dyn_param_pk_names
 from backend.models import Base, Experiment, Project, Result
 from backend.routers.io import MODEL_ORDER
+from backend.routers import masters as _masters
 
 router = APIRouter()
 
@@ -130,6 +132,8 @@ def _project_session(project_id: str) -> Session:
     # Migrate: create new tables (e.g. project) and add new columns
     Base.metadata.create_all(bind=engine)
     with engine.connect() as conn:
+        _migrate_dyn_param_pk_names(conn)
+
         cols = {row[1] for row in conn.execute(text("PRAGMA table_info(experiment)"))}
         if "project_id" not in cols:
             conn.execute(text("ALTER TABLE experiment ADD COLUMN project_id TEXT"))
@@ -601,6 +605,347 @@ def write_project_result(project_id: str, experiment_id: str, body: dict = Body(
         db.close()
 
 
+# ── Quick-edit table (Experiment List compact/editable view) ─────────────────
+
+# node_key → (model, FK column name on Experiment, shared with the model's own PK column)
+_QUICK_EDIT_TABLES: dict = {}
+
+
+def _quick_edit_tables():
+    if not _QUICK_EDIT_TABLES:
+        from backend.models import WeldingCondition, ShieldingCondition, Observation
+        _QUICK_EDIT_TABLES.update({
+            "welding_condition": (WeldingCondition, "welding_condition_id"),
+            "shielding_condition": (ShieldingCondition, "shielding_condition_id"),
+            "result": (Result, "result_id"),
+            "observation": (Observation, "observation_id"),
+        })
+    return _QUICK_EDIT_TABLES
+
+
+class QuickEditRequest(BaseModel):
+    node_key: str
+    field: str
+    value: object = None
+    resolution: str | None = None  # None (dry-run) | "new" | "merge"
+    target_id: str | None = None
+    material_role: str | None = None  # required for Experiment Material node_keys (identifies which role's row)
+
+
+def _coerce_quick_edit_value(model, field: str, value: object):
+    """Coerce a (possibly string, from a text input) value to the target column's Python type."""
+    if value is None or value == "":
+        return None
+    col = model.__table__.columns[field]
+    py_type = col.type.python_type
+    try:
+        if py_type is bool:
+            return str(value).strip().lower() in ("1", "true", "yes", "on") if isinstance(value, str) else bool(value)
+        if py_type is int:
+            return int(float(value))
+        if py_type is float:
+            return float(value)
+        return value
+    except (TypeError, ValueError, NotImplementedError):
+        return value
+
+
+# node_key → directly-edited table in the Trajectory branch (WeldingCondition → TrajectorySet →
+# Main/Sub Trajectory → parameter). Unlike the simple leaf tables above, editing these always
+# cascades new rows back up to a new WeldingCondition, mirroring ExpDeepEditDialog's bottom-up rewrite.
+_TRAJECTORY_CHAIN_NODE_KEYS = {"trajectory_set", "main_trajectory", "line_parameter", "sub_trajectory", "wobbling_parameter"}
+
+
+def _edit_trajectory_chain(db, exp, node_key: str, field: str, value: object, resolution: str | None, target_id: str | None):
+    from backend.models import WeldingCondition, TrajectorySet, MainTrajectory, LineParameter, SubTrajectory, WobblingParameter
+
+    def row_data(obj, exclude_pk: str | None = None) -> dict:
+        if not obj:
+            return {}
+        d = {c.name: getattr(obj, c.name) for c in obj.__table__.columns}
+        if exclude_pk:
+            d.pop(exclude_pk, None)
+        return d
+
+    wc = db.get(WeldingCondition, exp.welding_condition_id) if exp.welding_condition_id else None
+    ts = db.get(TrajectorySet, wc.trajectory_set_id) if wc and wc.trajectory_set_id else None
+    mt = db.get(MainTrajectory, ts.main_trajectory_id) if ts and ts.main_trajectory_id else None
+    st = db.get(SubTrajectory, ts.sub_trajectory_id) if ts and ts.sub_trajectory_id else None
+    lp = db.get(LineParameter, mt.main_trajectory_parameter_id) if mt and mt.main_trajectory_parameter_id else None
+    wp = db.get(WobblingParameter, st.sub_trajectory_parameter_id) if st and st.sub_trajectory_parameter_id else None
+
+    model, pk_field, current = {
+        "trajectory_set": (TrajectorySet, "trajectory_set_id", ts),
+        "main_trajectory": (MainTrajectory, "main_trajectory_id", mt),
+        "line_parameter": (LineParameter, "main_trajectory_type_parameter_id", lp),
+        "sub_trajectory": (SubTrajectory, "sub_trajectory_id", st),
+        "wobbling_parameter": (WobblingParameter, "sub_trajectory_type_parameter_id", wp),
+    }[node_key]
+    if field not in {c.name for c in model.__table__.columns}:
+        raise HTTPException(400, f"Unknown field '{field}' for {node_key}")
+
+    candidate = row_data(current, pk_field)
+    candidate[field] = _coerce_quick_edit_value(model, field, value)
+    current_id = getattr(current, pk_field) if current else None
+
+    if resolution == "merge":
+        if not target_id:
+            raise HTTPException(400, "target_id required for merge")
+        if not db.get(model, target_id):
+            raise HTTPException(404, "Target record not found")
+        edited_id = target_id
+    else:
+        if resolution != "new":
+            matches = []
+            for r in db.query(model).all():
+                r_data = row_data(r, pk_field)
+                r_id = getattr(r, pk_field)
+                if r_id == current_id:
+                    continue
+                if r_data == candidate:
+                    matches.append({"id": r_id, "data": r_data})
+            if matches:
+                return {"status": "needs_confirmation", "matches": matches, "candidate": candidate}
+        edited_id = str(uuid.uuid4())
+        db.add(model(**{pk_field: edited_id, **candidate}))
+
+    # Cascade upward: ancestors are always freshly created since their FK to the edited child changed.
+    new_mt_id = mt.main_trajectory_id if mt else None
+    new_st_id = st.sub_trajectory_id if st else None
+
+    if node_key == "line_parameter":
+        mt_data = row_data(mt, "main_trajectory_id")
+        mt_data["main_trajectory_parameter_id"] = edited_id
+        new_mt_id = str(uuid.uuid4())
+        db.add(MainTrajectory(**{"main_trajectory_id": new_mt_id, **mt_data}))
+    elif node_key == "main_trajectory":
+        new_mt_id = edited_id
+
+    if node_key == "wobbling_parameter":
+        st_data = row_data(st, "sub_trajectory_id")
+        st_data["sub_trajectory_parameter_id"] = edited_id
+        new_st_id = str(uuid.uuid4())
+        db.add(SubTrajectory(**{"sub_trajectory_id": new_st_id, **st_data}))
+    elif node_key == "sub_trajectory":
+        new_st_id = edited_id
+
+    if node_key == "trajectory_set":
+        new_ts_id = edited_id
+    else:
+        ts_data = row_data(ts, "trajectory_set_id")
+        ts_data["main_trajectory_id"] = new_mt_id
+        ts_data["sub_trajectory_id"] = new_st_id
+        new_ts_id = str(uuid.uuid4())
+        db.add(TrajectorySet(**{"trajectory_set_id": new_ts_id, **ts_data}))
+
+    wc_data = row_data(wc, "welding_condition_id")
+    wc_data["trajectory_set_id"] = new_ts_id
+    new_wc_id = str(uuid.uuid4())
+    db.add(WeldingCondition(**{"welding_condition_id": new_wc_id, **wc_data}))
+
+    exp.welding_condition_id = new_wc_id
+    db.commit()
+    return {"status": "applied", "id": edited_id, "data": candidate}
+
+
+# node_key → directly-edited table in the Experiment Material branch (ExperimentMaterial[role] →
+# MaterialState → Material). Unlike the other chains, ExperimentMaterial is an ARRAY: a project's
+# `experiment_material_id` groups MULTIPLE rows (one per `material_role`) that must all move together
+# to a fresh group id whenever any one role's chain changes (other experiments may share the old group).
+# No dedup/merge confirmation here (unlike the other node_keys) — matching a multi-row GROUP exactly
+# against other groups is its own non-trivial problem, so every edit always mints a fresh group,
+# mirroring ExpDeepEditDialog's original (no-dedup) convention.
+_MATERIAL_CHAIN_NODE_KEYS = {"experiment_material", "material_state", "material"}
+
+
+def _edit_material_chain(db, exp, node_key: str, field: str, value: object, material_role: str | None):
+    from backend.models import ExperimentMaterial, MaterialState, Material
+
+    def row_data(obj, exclude: tuple[str, ...] = ()) -> dict:
+        if not obj:
+            return {}
+        return {c.name: getattr(obj, c.name) for c in obj.__table__.columns if c.name not in exclude}
+
+    if not material_role:
+        raise HTTPException(400, "material_role is required for Experiment Material edits")
+
+    group_id = exp.experiment_material_id
+    group_rows = db.query(ExperimentMaterial).filter(ExperimentMaterial.experiment_material_id == group_id).all() if group_id else []
+    target = next((r for r in group_rows if r.material_role == material_role), None)
+
+    ms = db.get(MaterialState, target.material_state_id) if target and target.material_state_id else None
+    mat = db.get(Material, ms.material_id) if ms and ms.material_id else None
+
+    new_material_state_id = target.material_state_id if target else None
+    new_em_remarks = target.remarks if target else None
+
+    if node_key == "material":
+        if field not in {c.name for c in Material.__table__.columns}:
+            raise HTTPException(400, f"Unknown field '{field}' for material")
+        candidate = row_data(mat, exclude=("material_id",))
+        candidate[field] = _coerce_quick_edit_value(Material, field, value)
+        new_material_id = str(uuid.uuid4())
+        db.add(Material(material_id=new_material_id, **candidate))
+        ms_data = row_data(ms, exclude=("material_state_id",))
+        ms_data["material_id"] = new_material_id
+        new_material_state_id = str(uuid.uuid4())
+        db.add(MaterialState(material_state_id=new_material_state_id, **ms_data))
+    elif node_key == "material_state":
+        if field not in {c.name for c in MaterialState.__table__.columns}:
+            raise HTTPException(400, f"Unknown field '{field}' for material_state")
+        candidate = row_data(ms, exclude=("material_state_id",))
+        candidate[field] = _coerce_quick_edit_value(MaterialState, field, value)
+        new_material_state_id = str(uuid.uuid4())
+        db.add(MaterialState(material_state_id=new_material_state_id, **candidate))
+    elif node_key == "experiment_material":
+        if field != "remarks":
+            raise HTTPException(400, f"Unknown field '{field}' for experiment_material")
+        new_em_remarks = _coerce_quick_edit_value(ExperimentMaterial, field, value)
+    else:
+        raise HTTPException(400, f"Unsupported node_key: {node_key}")
+
+    new_group_id = str(uuid.uuid4())
+    for r in group_rows:
+        if r.material_role == material_role:
+            db.add(ExperimentMaterial(
+                experiment_material_id=new_group_id, material_role=material_role,
+                material_state_id=new_material_state_id, remarks=new_em_remarks,
+            ))
+        else:
+            db.add(ExperimentMaterial(
+                experiment_material_id=new_group_id, material_role=r.material_role,
+                material_state_id=r.material_state_id, remarks=r.remarks,
+            ))
+    if not group_rows:
+        db.add(ExperimentMaterial(
+            experiment_material_id=new_group_id, material_role=material_role,
+            material_state_id=new_material_state_id, remarks=new_em_remarks,
+        ))
+    exp.experiment_material_id = new_group_id
+    db.commit()
+    return {"status": "applied", "id": new_group_id, "data": {"material_role": material_role, field: value}}
+
+
+@router.get("/{project_id}/report/table-rows")
+def get_report_table_rows(project_id: str):
+    """Per-experiment flattened field values keyed 'Section / Field', for the quick-edit table."""
+    manifest = _load_manifest()
+    if project_id not in manifest:
+        raise HTTPException(404, f"Project '{project_id}' not found")
+    exp_rows, all_sections = _collect_report_sections(project_id)
+    rows = []
+    for i, exp in enumerate(exp_rows):
+        values: dict = {}
+        for sec in _REPORT_SECTIONS:
+            sec_data = all_sections[sec]
+            if i < len(sec_data):
+                for k, v in sec_data[i].items():
+                    values[f"{sec} / {k}"] = v
+        rows.append({"experiment_id": exp["experiment_id"], "values": values})
+    return rows
+
+
+@router.get("/quick-edit/field-types")
+def get_quick_edit_field_types():
+    """Column python type name ('bool' | 'int' | 'float' | 'str') per node_key, for the quick-edit table's input UI."""
+    from backend.models import (
+        WeldingCondition, TrajectorySet, MainTrajectory, LineParameter, SubTrajectory, WobblingParameter,
+        ExperimentMaterial, MaterialState, Material,
+    )
+    models_by_key = dict(_quick_edit_tables())
+    models_by_key.update({
+        "trajectory_set": (TrajectorySet, "trajectory_set_id"),
+        "main_trajectory": (MainTrajectory, "main_trajectory_id"),
+        "line_parameter": (LineParameter, "main_trajectory_type_parameter_id"),
+        "sub_trajectory": (SubTrajectory, "sub_trajectory_id"),
+        "wobbling_parameter": (WobblingParameter, "sub_trajectory_type_parameter_id"),
+        "experiment_material": (ExperimentMaterial, "experiment_material_id"),
+        "material_state": (MaterialState, "material_state_id"),
+        "material": (Material, "material_id"),
+    })
+    result: dict = {}
+    for node_key, (model, _fk_field) in models_by_key.items():
+        types: dict = {}
+        for col in model.__table__.columns:
+            try:
+                types[col.name] = col.type.python_type.__name__
+            except NotImplementedError:
+                types[col.name] = "str"
+        result[node_key] = types
+    return result
+
+
+@router.post("/{project_id}/experiments/{experiment_id}/quick-edit")
+def quick_edit_experiment_field(project_id: str, experiment_id: str, body: QuickEditRequest):
+    """Edit a single field of an experiment's linked sub-record (Welding/Shielding/Result/Observation/Trajectory branch).
+
+    Mirrors ExpDeepEditDialog's convention of never mutating a shared sub-record in place:
+    - Dry-run (no `resolution`): if an existing row elsewhere matches the edited data exactly,
+      return it for confirmation instead of applying anything.
+    - `resolution="new"`: always create a fresh record and re-point the experiment's FK to it.
+    - `resolution="merge"`: re-point the experiment's FK to `target_id` without creating a row.
+    Trajectory branch node_keys (`trajectory_set`/`main_trajectory`/`line_parameter`/`sub_trajectory`/
+    `wobbling_parameter`) additionally cascade fresh ancestor rows up to a new WeldingCondition.
+    """
+    db = _project_session(project_id)
+    try:
+        exp = db.get(Experiment, experiment_id)
+        if not exp:
+            raise HTTPException(404, "Experiment not found")
+
+        if body.node_key in _TRAJECTORY_CHAIN_NODE_KEYS:
+            return _edit_trajectory_chain(db, exp, body.node_key, body.field, body.value, body.resolution, body.target_id)
+
+        if body.node_key in _MATERIAL_CHAIN_NODE_KEYS:
+            return _edit_material_chain(db, exp, body.node_key, body.field, body.value, body.material_role)
+
+        tables = _quick_edit_tables()
+        if body.node_key not in tables:
+            raise HTTPException(400, f"Unsupported node_key: {body.node_key}")
+        model, fk_field = tables[body.node_key]
+        pk_field = fk_field
+
+        if body.field not in {c.name for c in model.__table__.columns}:
+            raise HTTPException(400, f"Unknown field '{body.field}' for {body.node_key}")
+
+        current_id = getattr(exp, fk_field)
+        current = db.get(model, current_id) if current_id else None
+        candidate = {c.name: getattr(current, c.name) for c in current.__table__.columns} if current else {}
+        candidate.pop(pk_field, None)
+        candidate[body.field] = _coerce_quick_edit_value(model, body.field, body.value)
+
+        if body.resolution == "merge":
+            if not body.target_id:
+                raise HTTPException(400, "target_id required for merge")
+            target = db.get(model, body.target_id)
+            if not target:
+                raise HTTPException(404, "Target record not found")
+            setattr(exp, fk_field, body.target_id)
+            db.commit()
+            return {"status": "applied", "id": body.target_id, "data": candidate}
+
+        if body.resolution != "new":
+            matches = []
+            for r in db.query(model).all():
+                r_data = {c.name: getattr(r, c.name) for c in r.__table__.columns}
+                r_id = r_data.pop(pk_field)
+                if r_id == current_id:
+                    continue
+                if r_data == candidate:
+                    matches.append({"id": r_id, "data": r_data})
+            if matches:
+                return {"status": "needs_confirmation", "matches": matches, "candidate": candidate}
+
+        new_id = str(uuid.uuid4())
+        new_obj = model(**{pk_field: new_id, **candidate})
+        db.add(new_obj)
+        setattr(exp, fk_field, new_id)
+        db.commit()
+        return {"status": "applied", "id": new_id, "data": candidate}
+    finally:
+        db.close()
+
+
 # ── Merge project into main DB ────────────────────────────────────────────────
 
 @router.get("/{project_id}/merge/preview")
@@ -914,6 +1259,229 @@ def create_project_record(
         db.close()
 
 
+# ── Project-scoped "Masters" CRUD ────────────────────────────────────────────
+# Lets the New Project page offer a MasterPage-style tab for editing master
+# records (galvano systems, materials, results, ...) that live inside a
+# project's own draft DB, instead of the shared main DB. Reuses the same
+# per-table CRUD helpers as backend/routers/masters.py, just bound to the
+# project's SQLAlchemy session rather than the main DB session.
+
+# Resources with a composite primary key get dedicated list/create/update/delete
+# functions in masters.py (encoded as "<id>~<role>" in "_id"); everything else
+# goes through the generic single-PK helpers.
+_COMPOSITE_MASTER_HANDLERS = {
+    "laser-beams": {
+        "list": _masters.list_laser_beams,
+        "create": _masters.create_laser_beam,
+        "update": _masters.update_laser_beam,
+        "delete": _masters.delete_laser_beam,
+    },
+    "optics": {
+        "list": _masters.list_optics,
+        "create": _masters.create_optics,
+        "update": _masters.update_optics,
+        "delete": _masters.delete_optics,
+    },
+    "experiment-materials": {
+        "list": _masters.list_experiment_materials,
+        "create": _masters.create_experiment_material,
+        "update": _masters.update_experiment_material,
+        "delete": _masters.delete_experiment_material,
+    },
+}
+
+
+def _master_resource(resource: str):
+    model_info = _masters._resource_models().get(resource)
+    if not model_info:
+        raise HTTPException(404, f"Unknown master resource '{resource}'")
+    model, _ = model_info
+    pk = next(c.name for c in model.__table__.primary_key.columns)
+    return model, pk
+
+
+def _filter_unreferenced(resource: str, rows: list[dict], db) -> list[dict]:
+    """Keep only rows not referenced by anything else in this project's DB.
+
+    The project Masters tab is meant for drafting new master records before
+    they're wired into an experiment — once a row is actually referenced
+    (directly or transitively) by something else, e.g. an experiment's chain,
+    it's hidden here so it can't be edited out from under that experiment.
+    The "project" record itself is excluded from this check since it's always
+    referenced by the project's own experiments.
+    """
+    if resource == "projects":
+        return rows
+    try:
+        _model, _group_col, target_col, unused_ids = _masters._unused_ids(resource, db)
+    except HTTPException:
+        return rows
+    unused_set = set(unused_ids)
+    return [r for r in rows if r.get(target_col) in unused_set]
+
+
+def _sweep_unused_project_masters(db) -> dict[str, int]:
+    """Delete rows, across every master table, not referenced by any experiment — in multiple
+    passes, since removing one orphan (e.g. a WeldingCondition) can newly orphan its own parent
+    chain (e.g. the TrajectorySet it pointed to), which only becomes detectable on the next pass.
+    Caller decides whether to commit or roll back the resulting transaction.
+    """
+    resources = [r for r in _masters._resource_models() if r not in ("experiments", "projects")]
+    deleted: dict[str, int] = {}
+    for _pass in range(5):
+        pass_deleted = 0
+        for resource in resources:
+            try:
+                model, group_col, _target_col, ids = _masters._unused_ids(resource, db)
+            except HTTPException:
+                continue
+            if not ids:
+                continue
+            identity = _masters._identity_col(model, group_col)
+            db.query(model).filter(identity.in_(ids)).delete(synchronize_session=False)
+            db.flush()
+            deleted[resource] = deleted.get(resource, 0) + len(ids)
+            pass_deleted += len(ids)
+        if pass_deleted == 0:
+            break
+    return deleted
+
+
+@router.get("/{project_id}/masters/unused/preview")
+def preview_unused_project_masters(project_id: str):
+    """Count rows, across every master table in this project's draft DB, not referenced by
+    any experiment (directly or transitively) — used by the "unused ID一斉削除" confirmation.
+    Runs the same multi-pass sweep as the actual delete, but rolls back instead of committing,
+    so the reported count matches what delete will actually remove."""
+    manifest = _load_manifest()
+    if project_id not in manifest:
+        raise HTTPException(404, f"Project '{project_id}' not found")
+    db = _project_session(project_id)
+    try:
+        deleted = _sweep_unused_project_masters(db)
+        db.rollback()
+        return {"counts": deleted, "total": sum(deleted.values())}
+    finally:
+        db.close()
+
+
+@router.delete("/{project_id}/masters/unused")
+def delete_unused_project_masters(project_id: str):
+    """Delete every row, across every master table in this project's draft DB, not referenced
+    by any experiment. Runs multiple sweep passes: deleting an orphan row (e.g. a MainTrajectory)
+    can newly orphan ITS OWN parent/child rows (e.g. the LineParameter it pointed to), so a single
+    pass over each table isn't enough to clear a multi-level orphaned chain."""
+    manifest = _load_manifest()
+    if project_id not in manifest:
+        raise HTTPException(404, f"Project '{project_id}' not found")
+    db = _project_session(project_id)
+    try:
+        deleted = _sweep_unused_project_masters(db)
+        db.commit()
+        return {"deleted": deleted, "total": sum(deleted.values())}
+    finally:
+        db.close()
+
+
+@router.get("/{project_id}/masters/dyn-params/{slug}")
+def list_project_dyn_param(project_id: str, slug: str):
+    """Dynamic trajectory-parameter tables use a dedicated /dyn-params/{slug}
+    path (matching masters.py) since their resource key contains a slash and
+    can't be matched by the generic single-segment /{resource} route below."""
+    db = _project_session(project_id)
+    try:
+        model, _pk = _masters._resolve_dyn_param(slug)
+        rows = _masters._list_all(model, db)
+        return _filter_unreferenced(f"dyn-params/{slug}", rows, db)
+    finally:
+        db.close()
+
+
+@router.post("/{project_id}/masters/dyn-params/{slug}", status_code=201)
+def create_project_dyn_param(project_id: str, slug: str, body: dict = Body(...)):
+    db = _project_session(project_id)
+    try:
+        model, pk = _masters._resolve_dyn_param(slug)
+        return _masters._create_one(model, pk, body, db)
+    finally:
+        db.close()
+
+
+@router.put("/{project_id}/masters/dyn-params/{slug}/{item_id}")
+def update_project_dyn_param(project_id: str, slug: str, item_id: str, body: dict = Body(...)):
+    db = _project_session(project_id)
+    try:
+        model, pk = _masters._resolve_dyn_param(slug)
+        return _masters._update_one(model, pk, item_id, body, db)
+    finally:
+        db.close()
+
+
+@router.delete("/{project_id}/masters/dyn-params/{slug}/{item_id}", status_code=204)
+def delete_project_dyn_param(project_id: str, slug: str, item_id: str):
+    db = _project_session(project_id)
+    try:
+        model, pk = _masters._resolve_dyn_param(slug)
+        _masters._delete_one(model, pk, item_id, db)
+    finally:
+        db.close()
+
+
+@router.get("/{project_id}/masters/{resource}")
+def list_project_master(project_id: str, resource: str):
+    db = _project_session(project_id)
+    try:
+        handler = _COMPOSITE_MASTER_HANDLERS.get(resource)
+        if handler:
+            rows = handler["list"](db)
+        else:
+            model, _pk = _master_resource(resource)
+            rows = _masters._list_all(model, db)
+        return _filter_unreferenced(resource, rows, db)
+    finally:
+        db.close()
+
+
+@router.post("/{project_id}/masters/{resource}", status_code=201)
+def create_project_master(project_id: str, resource: str, body: dict = Body(...)):
+    db = _project_session(project_id)
+    try:
+        handler = _COMPOSITE_MASTER_HANDLERS.get(resource)
+        if handler:
+            return handler["create"](body, db)
+        model, pk = _master_resource(resource)
+        return _masters._create_one(model, pk, body, db)
+    finally:
+        db.close()
+
+
+@router.put("/{project_id}/masters/{resource}/{item_id}")
+def update_project_master(project_id: str, resource: str, item_id: str, body: dict = Body(...)):
+    db = _project_session(project_id)
+    try:
+        handler = _COMPOSITE_MASTER_HANDLERS.get(resource)
+        if handler:
+            return handler["update"](item_id, body, db)
+        model, pk = _master_resource(resource)
+        return _masters._update_one(model, pk, item_id, body, db)
+    finally:
+        db.close()
+
+
+@router.delete("/{project_id}/masters/{resource}/{item_id}", status_code=204)
+def delete_project_master(project_id: str, resource: str, item_id: str):
+    db = _project_session(project_id)
+    try:
+        handler = _COMPOSITE_MASTER_HANDLERS.get(resource)
+        if handler:
+            handler["delete"](item_id, db)
+            return
+        model, pk = _master_resource(resource)
+        _masters._delete_one(model, pk, item_id, db)
+    finally:
+        db.close()
+
+
 @router.get("/{project_id}/export/db")
 def export_project_db(project_id: str):
     manifest = _load_manifest()
@@ -928,6 +1496,90 @@ def export_project_db(project_id: str):
         media_type="application/octet-stream",
         filename=f"{name}.db",
     )
+
+
+def _strip_data_prefix(path: str) -> str:
+    """Mirror the frontend's convention (AnalysisTab.tsx): csv_path columns are stored as
+    "data/<filename>" relative to the repo root; strip that prefix to get the bare filename
+    that lives directly under the top-level data/ folder."""
+    if path.lower().startswith("data/") or path.lower().startswith("data\\"):
+        return path[5:].lstrip("/\\")
+    return path
+
+
+def _collect_project_data_files(project_id: str) -> set[str]:
+    """Scan every experiment in a project for linked data-file paths (Trajectory Set's
+    trajectory_csv_path and Result's oct_surface/oct_depth/oct_result csv paths)."""
+    from backend.models import WeldingCondition, TrajectorySet
+
+    db = _project_session(project_id)
+    try:
+        raw_paths: set[str] = set()
+        for exp in db.query(Experiment).all():
+            if exp.welding_condition_id:
+                wc = db.get(WeldingCondition, exp.welding_condition_id)
+                if wc and wc.trajectory_set_id:
+                    ts = db.get(TrajectorySet, wc.trajectory_set_id)
+                    if ts and ts.trajectory_csv_path:
+                        raw_paths.add(ts.trajectory_csv_path)
+            if exp.result_id:
+                res = db.get(Result, exp.result_id)
+                if res:
+                    for p in (res.oct_surface_csv_path, res.oct_depth_csv_path, res.oct_result_csv_path):
+                        if p:
+                            raw_paths.add(p)
+        return raw_paths
+    finally:
+        db.close()
+
+
+@router.get("/{project_id}/export/bundle")
+def export_project_bundle(project_id: str):
+    """Zip the project's DB file together with every data file (Trajectory/OCT CSV & log paths)
+    referenced by its experiments, so the whole project can be handed off as one self-contained folder."""
+    from backend.routers.io import _DATA_DIR
+
+    manifest = _load_manifest()
+    if project_id not in manifest:
+        raise HTTPException(404, f"Project '{project_id}' not found")
+    db_path = _db_path(project_id)
+    if not os.path.exists(db_path):
+        raise HTTPException(404, "Project DB file not found")
+    name = manifest[project_id].get("name", project_id)
+    safe = _safe_name(name) or project_id
+
+    raw_paths = _collect_project_data_files(project_id)
+    found: list[tuple[str, str]] = []  # (arcname, abs_path)
+    missing = 0
+    for raw in sorted(raw_paths):
+        rel = _strip_data_prefix(raw)
+        abs_path = os.path.normpath(os.path.join(_DATA_DIR, rel))
+        # Security: prevent path traversal outside the data/ directory (same guard as /api/io/log-file).
+        if not abs_path.startswith(_DATA_DIR) or not os.path.isfile(abs_path):
+            missing += 1
+            continue
+        found.append((f"data/{rel}", abs_path))
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(db_path, arcname=f"{safe}.db")
+        for arcname, abs_path in found:
+            zf.write(abs_path, arcname=arcname)
+    buf.seek(0)
+
+    # Content-Disposition header values must be latin-1; non-ASCII project names (e.g. Japanese)
+    # need the RFC 5987 filename* form, with an ASCII-only fallback filename for older clients.
+    from urllib.parse import quote
+    zip_filename = f"project_{safe}_bundle.zip"
+    ascii_safe = safe.encode("ascii", "ignore").decode("ascii").strip("_")
+    ascii_fallback = f"project_{ascii_safe}_bundle.zip" if ascii_safe else f"project_{project_id}_bundle.zip"
+    headers = {
+        "Content-Disposition": f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(zip_filename)}",
+        "X-Data-Files-Included": str(len(found)),
+        "X-Data-Files-Missing": str(missing),
+    }
+    return StreamingResponse(buf, media_type="application/zip", headers=headers)
+
 
 
 # ── Markdown report ───────────────────────────────────────────────────────────
@@ -1184,6 +1836,35 @@ def get_report_fields(project_id: str):
                 if nk not in seen_set:
                     seen.append(nk)
                     seen_set.add(nk)
+        result.append({"section": sec, "fields": seen})
+    return result
+
+
+@router.get("/{project_id}/report/table-columns")
+def get_report_table_columns(project_id: str):
+    """Like /report/fields, but keeps raw per-role keys (e.g. 'Role[lower] / ...') distinct instead of
+    collapsing them to a single generic 'Role' entry — needed so the quick-edit table's columns can look
+    up actual values from /report/table-rows (which also uses raw, un-normalized keys).
+
+    Each field also carries `normalized`, the generic key used by ReportConfig.experiment_fields/
+    optical_fields selection, so the frontend can filter columns against the user's Report Settings pick.
+    """
+    manifest = _load_manifest()
+    if project_id not in manifest:
+        raise HTTPException(404, f"Project '{project_id}' not found")
+    _, all_sections = _collect_report_sections(project_id)
+    result = []
+    for sec in _REPORT_SECTIONS:
+        sec_data = all_sections[sec]
+        if all(not d for d in sec_data):
+            continue
+        seen: list = []
+        seen_set: set = set()
+        for d in sec_data:
+            for k in d:
+                if k not in seen_set:
+                    seen.append({"key": k, "normalized": _normalize_report_field_key(k)})
+                    seen_set.add(k)
         result.append({"section": sec, "fields": seen})
     return result
 

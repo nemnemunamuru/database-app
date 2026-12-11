@@ -20,4 +20,5 @@ export function OctProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- Provider + hook is the standard context pattern
 export const useOct = () => useContext(OctContext);

@@ -421,10 +421,12 @@ def _to_detail(exp: Experiment, db) -> dict:
             "cross_section_depth_mm": res.cross_section_depth_mm,
             "spatter_flag": res.spatter_flag, "spatter_severity": res.spatter_severity,
             "gap_opening_flag": res.gap_opening_flag,
+            "gap_opening_mm": res.gap_opening_mm,
             "crack_flag": res.crack_flag, "crack_severity": res.crack_severity,
             "glass_contamination": res.glass_contamination,
             "surface_contamination": res.surface_contamination,
             "penetration_flag": res.penetration_flag,
+            "dissimilar_material_flag": res.dissimilar_material_flag,
             "remarks": res.remarks,
         }
 

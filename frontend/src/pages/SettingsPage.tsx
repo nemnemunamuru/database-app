@@ -1,7 +1,7 @@
 ﻿import { useEffect, useMemo, useState } from "react";
 import {
   Box, Button, FormControlLabel, Paper, Switch, TextField,
-  Tab, Tabs, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
+  Tab, Tabs, ToggleButton, ToggleButtonGroup, Typography,
 } from "@mui/material";
 import SchemaIcon from "@mui/icons-material/Schema";
 import PaletteIcon from "@mui/icons-material/Palette";
@@ -12,6 +12,7 @@ import { EntityCrud } from "../components/masters/EntityCrud";
 import type { FieldDef } from "../components/masters/EntityCrud";
 import { columnDefsApi, columnDefsTableApi, deleteFkByColumn, getColumnDef, initColumnDefs, reorderColumnDefs, syncFkForColumn, trajectoryTypeDefsApi } from "../api/masters";
 import { settingsApi } from "../api/settings";
+import { tabAccentColor } from "../components/common/tabColors";
 
 interface Props {
   darkMode: boolean;
@@ -106,6 +107,7 @@ function resolveIsId(tableName: string, columnName: string, isIdInput: string): 
 export default function SettingsPage({ darkMode, onToggleDark, isAdmin = false, chatbotSize = "medium", onChangeChatbotSize }: Props) {
   const [tab, setTab] = useState(0);
 
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: reset to first tab when admin status changes
   useEffect(() => { setTab(0); }, [isAdmin]);
   const [groupIdx, setGroupIdx] = useState(0);
   const [subIdx,   setSubIdx]   = useState(0);
@@ -134,7 +136,7 @@ export default function SettingsPage({ darkMode, onToggleDark, isAdmin = false, 
   }, [schemaKey]);
 
   // All tables that belong to any predefined group
-  const knownTables = new Set(TABLE_GROUPS.flatMap(g => g.tables as string[]));
+  const knownTables = useMemo(() => new Set(TABLE_GROUPS.flatMap(g => g.tables as readonly string[])), []);
 
   // Fetch column_defs to find tables not in any predefined group and build hierarchy
   useEffect(() => {
@@ -176,25 +178,32 @@ export default function SettingsPage({ darkMode, onToggleDark, isAdmin = false, 
 
       setExtraTables(roots.map(t => ({ root: t, tables: [t, ...getDescendants(t)] })));
     }).catch(() => {});
-  }, [schemaKey]);
+  }, [schemaKey, knownTables]);
 
   // Build the full groups list (static + dynamic trajectory param tables in WELDING + extra groups)
   const WELDING_STATIC = ["WELDING_CONDITION", "TRAJECTORY_SET", "MAIN_TRAJECTORY", "LINE_PARAMETER", "SUB_TRAJECTORY", "WOBBLING_PARAMETER", "CIRCLE_PARAMETER", "SPIRAL_PARAMETER", "EIGHT_PARAMETER", "RASTER_PARAMETER"];
-  const knownParamTables = new Set(WELDING_STATIC);
-  const extraParamTables = dynParamTables.filter(t => !knownParamTables.has(t));
 
-  const allGroups = TABLE_GROUPS.map(g =>
-    g.key === "WELDING"
-      ? { ...g, tables: [...g.tables, ...extraParamTables] }
-      : g
-  ).concat(
-    extraTables
-      .filter(({ root }) => !dynParamTables.includes(root))
-      .map(({ root, tables }) => ({ key: root, label: root, color: getTabColor(root), tables }))
-  );
+  type GroupDef = { key: string; label: string; color: string; tables: string[] };
+  const allGroups: GroupDef[] = useMemo(() => {
+    const knownParamTables = new Set(WELDING_STATIC);
+    const extraParamTables = dynParamTables.filter(t => !knownParamTables.has(t));
+    return TABLE_GROUPS.map((g): GroupDef =>
+      g.key === "WELDING"
+        ? { ...g, tables: [...g.tables, ...extraParamTables] }
+        : { ...g, tables: [...g.tables] }
+    ).concat(
+      extraTables
+        .filter(({ root }) => !dynParamTables.includes(root))
+        .map(({ root, tables }) => ({ key: root, label: root, color: getTabColor(root), tables }))
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- WELDING_STATIC is a local constant array literal, stable across renders
+  }, [dynParamTables, extraTables]);
 
   const activeGroup = allGroups[groupIdx] ?? allGroups[0];
-  const activeTable = (activeGroup.tables[subIdx] ?? activeGroup.tables[0]) as string;
+  const activeTable = useMemo(
+    () => (activeGroup.tables[subIdx] ?? activeGroup.tables[0]) as string,
+    [activeGroup, subIdx],
+  );
 
   // Wrap api: auto-resolve is_id and sync FKs after PK add
   const tableApi = useMemo(() => {
@@ -325,10 +334,10 @@ export default function SettingsPage({ darkMode, onToggleDark, isAdmin = false, 
                 label={g.label}
                 sx={{
                   minHeight: 40, py: 0.5, fontSize: "0.75rem", fontWeight: 700,
-                  borderTop: `3px solid ${g.color}`,
+                  borderTop: `3px solid ${tabAccentColor(g.color, darkMode ? "dark" : "light")}`,
                   borderRadius: "4px 4px 0 0",
-                  "&.Mui-selected": { color: g.color, bgcolor: `${g.color}14` },
-                  "&:not(.Mui-selected)": { color: `${g.color}88` },
+                  "&.Mui-selected": { color: tabAccentColor(g.color, darkMode ? "dark" : "light"), bgcolor: `${g.color}14` },
+                  "&:not(.Mui-selected)": { color: `${tabAccentColor(g.color, darkMode ? "dark" : "light")}88` },
                 }}
               />
             ))}
@@ -370,10 +379,10 @@ export default function SettingsPage({ darkMode, onToggleDark, isAdmin = false, 
       {tab === (isAdmin ? 1 : 0) && (
         <Box sx={{ maxWidth: 480 }}>
           <Paper sx={{ p: 3, mb: 2 }}>
-            <Typography variant="subtitle1" fontWeight="bold" gutterBottom>
+            <Typography variant="subtitle1" gutterBottom sx={{ fontWeight: "bold" }}>
               Theme Mode
             </Typography>
-            <Typography variant="body2" color="text.secondary" mb={2.5}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>
               Switch between Light and Dark appearance. The preference is saved to the database and restored on next launch.
             </Typography>
 
@@ -398,7 +407,7 @@ export default function SettingsPage({ darkMode, onToggleDark, isAdmin = false, 
                 label=""
               />
               <DarkModeIcon sx={{ color: darkMode ? "primary.main" : "text.disabled" }} />
-              <Typography variant="body1" fontWeight={600} ml={1}>
+              <Typography variant="body1" sx={{ fontWeight: 600, ml: 1 }}>
                 {darkMode ? "Dark Mode" : "Light Mode"}
               </Typography>
             </Box>
@@ -411,13 +420,13 @@ export default function SettingsPage({ darkMode, onToggleDark, isAdmin = false, 
           <Paper sx={{ p: 3 }}>
             <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 2 }}>
               <SmartToyIcon color="primary" />
-              <Typography variant="subtitle1" fontWeight="bold">AI Chatbot Settings</Typography>
+              <Typography variant="subtitle1" sx={{ fontWeight: "bold" }}>AI Chatbot Settings</Typography>
             </Box>
 
-            <Typography variant="body2" fontWeight={600} gutterBottom>
+            <Typography variant="body2" gutterBottom sx={{ fontWeight: 600 }}>
               Window Size
             </Typography>
-            <Typography variant="body2" color="text.secondary" mb={1.5}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
               Change the size of the AI Database Assistant dialog.
             </Typography>
             <ToggleButtonGroup
@@ -428,14 +437,14 @@ export default function SettingsPage({ darkMode, onToggleDark, isAdmin = false, 
             >
               {CHATBOT_SIZES.map(s => (
                 <ToggleButton key={s.value} value={s.value} sx={{ px: 2.5, flexDirection: "column", lineHeight: 1.3 }}>
-                  <Typography variant="body2" fontWeight={700}>{s.label}</Typography>
+                  <Typography variant="body2" sx={{ fontWeight: 700 }}>{s.label}</Typography>
                   <Typography variant="caption" color="text.secondary">{s.desc}</Typography>
                 </ToggleButton>
               ))}
             </ToggleButtonGroup>
 
             <Box sx={{ mt: 3 }}>
-              <Typography variant="body2" fontWeight={600} gutterBottom>
+              <Typography variant="body2" gutterBottom sx={{ fontWeight: 600 }}>
                 PX-AI API Key
               </Typography>
               <TextField
@@ -450,7 +459,7 @@ export default function SettingsPage({ darkMode, onToggleDark, isAdmin = false, 
             </Box>
 
             <Box sx={{ mt: 2 }}>
-              <Typography variant="body2" fontWeight={600} gutterBottom>
+              <Typography variant="body2" gutterBottom sx={{ fontWeight: 600 }}>
                 System Prompt
               </Typography>
               <TextField

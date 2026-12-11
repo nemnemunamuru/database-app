@@ -121,8 +121,10 @@ export default function ExperimentList({ onSelect, onAddNew, refresh }: Props) {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: refetch only when the external `refresh` trigger changes, reading latest search/selectedId via closure
     load(search);
     if (selectedId) loadDetail(selectedId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: only react to the `refresh` trigger, not to every search/selectedId change
   }, [refresh]);
 
   const handleRowClick = async (exp: Experiment) => {

@@ -243,41 +243,10 @@ const parsePathCol = (pc: string) => {
 const basename = (p: string) => (p.split(/[/\\]/).filter(Boolean).at(-1) ?? p).trim();
 
 const safeFilePart = (value: string | null | undefined, fallback = "report") => {
+  // eslint-disable-next-line no-control-regex -- intentionally strips control chars from filenames
   const safe = String(value || fallback).trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/\s+/g, "_");
   return safe.replace(/_+/g, "_").replace(/^_+|_+$/g, "") || fallback;
 };
-
-const escapeHtml = (value: string) => value
-  .replace(/&/g, "&amp;")
-  .replace(/</g, "&lt;")
-  .replace(/>/g, "&gt;")
-  .replace(/"/g, "&quot;");
-
-const reportHtmlFromMarkdown = (markdown: string, title: string) => `<!doctype html>
-<html lang="ja">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(title)}</title>
-  <style>
-    body{font-family:"Yu Gothic","Meiryo",sans-serif;margin:24px;color:#1f2933;line-height:1.55;background:#fff;}
-    h1{font-size:26px;margin:0 0 16px;border-bottom:2px solid #1f2933;padding-bottom:8px;}
-    h2{font-size:20px;margin:28px 0 12px;border-left:5px solid #2563eb;padding-left:10px;}
-    h3{font-size:16px;margin:20px 0 10px;}
-    h4{font-size:14px;margin:16px 0 8px;}
-    table{border-collapse:collapse;width:100%;margin:8px 0 18px;page-break-inside:auto;}
-    th,td{border:1px solid #b5b5b5;padding:5px 7px;vertical-align:top;word-break:break-word;}
-    th{background:#eef2f7;font-weight:700;}
-    img{max-width:100%;height:auto;}
-    hr{border:0;border-top:1px solid #d7dde5;margin:24px 0;}
-    @page{size:A4 landscape;margin:8mm;}
-    @media print{body{margin:0;} h2{break-after:avoid;} img{break-inside:avoid;}}
-  </style>
-</head>
-<body>
-${marked.parse(markdown)}
-</body>
-</html>`;
 
 const experimentLabel = (entry: ExpEntry) => {
   const name = safeFilePart(entry.remarks, "no_name");
@@ -411,10 +380,11 @@ function getAverageXBounds(
 }
 
 function getSeriesStyle(styles: Record<string, SeriesStyle>, key: string, index = 0): SeriesStyle {
+  const override = styles[key];
   return {
     ...DEFAULT_SERIES_STYLE,
-    color: PALETTE[index % PALETTE.length],
-    ...(styles[key] ?? {}),
+    ...override,
+    color: override?.color ?? PALETTE[index % PALETTE.length],
   };
 }
 
@@ -494,6 +464,7 @@ function applyZColColormap(
 // ── ColorInput ─────────────────────────────────────────────────────────────────
 function ColorInput({ value, onChange }: { value: string; onChange: (c: string) => void }) {
   const [local, setLocal] = useState(value);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: resync local draft when the controlled value prop changes externally
   useEffect(() => setLocal(value), [value]);
   return (
     <input type="color" value={local}
@@ -510,6 +481,7 @@ function NumInput({ value, placeholder="auto", width=64, type="text", min, max, 
   min?: number; max?: number; step?: number; onChange: (v: string) => void;
 }) {
   const [local, setLocal] = useState(value);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: resync local draft when the controlled value prop changes externally
   useEffect(() => setLocal(value), [value]);
   const commit = () => onChange(local);
   return (
@@ -609,6 +581,7 @@ interface Plot3DProps {
 function Plot3D({ rows, xCol, yCols, zCol, seriesStyles, bgColor, availHeaders,
                   rangeSeries = [], xLabel, yLabel, xMin, xMax, yMin, yMax, invertY, showLegend }: Plot3DProps) {
   const divRef = useRef<HTMLDivElement>(null);
+  const yColsKey = yCols.join(",");
   const plotJson = useMemo(() => {
     const traces = yCols.map((col, i) => {
       const baseStyle = getSeriesStyle(seriesStyles, col, i);
@@ -647,7 +620,7 @@ function Plot3D({ rows, xCol, yCols, zCol, seriesStyles, bgColor, availHeaders,
     };
     return JSON.stringify({ traces, layout });
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, xCol, yCols.join(","), zCol, seriesStyles, rangeSeries, bgColor, availHeaders,
+  }, [rows, xCol, yColsKey, zCol, seriesStyles, rangeSeries, bgColor, availHeaders,
       xLabel, yLabel, xMin, xMax, yMin, yMax, invertY]);
 
   useEffect(() => {
@@ -659,14 +632,14 @@ function Plot3D({ rows, xCol, yCols, zCol, seriesStyles, bgColor, availHeaders,
       (mod.default??mod).react(el, traces, layout, { responsive:true });
     }).catch(console.error);
     return () => { import("plotly.js-dist-min").then((mod:any)=>{ (mod.default??mod).purge(el); }).catch(()=>{}); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+   
   }, [plotJson]);
 
   return <div ref={divRef} style={{ width:"100%", height:CHART_HEIGHT }}/>;
 }
 
 const Hint = ({ children }: { children: React.ReactNode }) => (
-  <Typography fontSize={12} color="text.secondary" sx={{ py:2, textAlign:"center" }}>{children}</Typography>
+  <Typography color="text.secondary" sx={{ py:2, textAlign:"center", fontSize: 12 }}>{children}</Typography>
 );
 
 // ── Export directory persistence (IndexedDB) ──────────────────────────────────
@@ -845,6 +818,7 @@ export default function AnalysisTab({ projectId, triggerBatchReport, reportReque
   // This recovers columns when older cache entries were populated as {}.
   useEffect(() => {
     if (chartEntries.length === 0) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: synchronously recompute cache from latest props
     setExpFlatCache(prev => {
       let changed = false;
       const next = { ...prev };
@@ -896,6 +870,7 @@ export default function AnalysisTab({ projectId, triggerBatchReport, reportReque
       if (!item.pathCol) continue;
       const fn=resolveFilename(entry,item.pathCol,mainRaw,projRaw,detailCache);
       const key=fn?`${fn}@${item.downsample}`:null;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: fetch log file data when the displayed experiment/items change
       if (fn&&key&&!fileErrors.has(key)) loadFile(fn,item.downsample);
     }
   }, [displayItems, selectedExpId, entries, mainRaw, projRaw, detailCache, loadFile, fileErrors]);
@@ -960,59 +935,6 @@ export default function AnalysisTab({ projectId, triggerBatchReport, reportReque
       return null;
     }
   }, [mainRaw, projRaw]);
-
-  // Batch write: iterate all entries in the display item's context, fetching files on-the-fly
-  const handleBatchWriteAvg = useCallback(async (
-    displayItem: DisplayItem,
-    ar: AvgRangeConfig,
-  ): Promise<{ written: number; skipped: number; failed: number }> => {
-    const ctx = displayItem.chartContext ?? "main";
-    const directEntries = entries.filter(e => ctx === "main" ? e.source === "main" : e.source === ctx);
-    const contextEntries = ctx !== "main" && directEntries.length === 0
-      ? entries
-          .filter(e => e.source === "main" && !!projRaw[e.experiment_id])
-          .map(e => ({ ...e, source: ctx }))
-      : directEntries;
-    let written = 0, skipped = 0, failed = 0;
-    const localFetched: Record<string, Record<string, number>[]> = {};
-    const localDetail: Record<string, any> = { ...detailCache };
-    for (const entry of contextEntries) {
-      const fn = await resolveFilenameWithLazyDetail(entry, displayItem.pathCol, localDetail);
-      if (!fn) { skipped++; continue; }
-      const cacheKey = `${fn}@${displayItem.downsample}`;
-      let entryRows = dataCache[cacheKey] ?? localFetched[cacheKey];
-      if (!entryRows) {
-        try {
-          const r = await getLogFile(fn, displayItem.downsample);
-          localFetched[cacheKey] = r.data.rows;
-          entryRows = r.data.rows;
-        } catch { skipped++; continue; }
-      }
-      if (!entryRows || entryRows.length === 0) { skipped++; continue; }
-      const rowsWithPf = withPfComputedRows(entryRows, displayItem);
-      const allYCols = [
-        ...displayItem.yCols,
-        ...(displayItem.rangeFilterEnabled ? (displayItem.rangeFilterSeries ?? []).map(series => series.id) : []),
-        ...(displayItem.pfEnabled ? (displayItem.pfSeries ?? []).map(series => series.id) : []),
-      ];
-      const colsToAvg = ar.yCols.length > 0 ? ar.yCols : allYCols;
-      const filtered = getAverageRows(rowsWithPf, displayItem.xCol, ar);
-      if (filtered.length === 0) { skipped++; continue; }
-      const fields: Record<string, number> = {};
-      for (const col of colsToAvg) {
-        const f = ar.fieldMap?.[col]; if (!f) continue;
-        const vals = filtered.map(r => r[col] as number).filter(Number.isFinite);
-        if (vals.length > 0) fields[f] = vals.reduce((a, b) => a + b, 0) / vals.length;
-      }
-      if (Object.keys(fields).length === 0) { skipped++; continue; }
-      try {
-        if (entry.source === "main") { await writeExperimentResult(entry.experiment_id, fields); }
-        else { await projectsApi.writeResult(entry.source, entry.experiment_id, fields); }
-        written++;
-      } catch { failed++; }
-    }
-    return { written, skipped, failed };
-  }, [entries, projRaw, detailCache, dataCache, resolveFilenameWithLazyDetail]);
 
   // Top-level "Write All to DB": applies all avg ranges with fieldMap across a target entry list
   const [writeAllStatus, setWriteAllStatus] = useState<"idle"|"writing"|"ok"|"error">("idle");
@@ -1113,6 +1035,7 @@ export default function AnalysisTab({ projectId, triggerBatchReport, reportReque
   useEffect(() => {
     if (!exportDirHandle) return;
     exportDirHandleRef.current = exportDirHandle;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: sync display name when the export dir handle prop changes
     setExportDirName(exportDirHandle.name ?? "Selected folder");
     saveExportDirHandle(exportDirHandle).catch(() => {});
   }, [exportDirHandle]);
@@ -1265,7 +1188,7 @@ export default function AnalysisTab({ projectId, triggerBatchReport, reportReque
       try {
         const canvas = await html2canvas(el, { backgroundColor: "#ffffff", scale: 2, useCORS: true, logging: false,
           ignoreElements: (e) => e.classList.contains("recharts-tooltip-wrapper") || e.classList.contains("recharts-tooltip-cursor") });
-        const safe = (item.title || item.id.slice(0,6)).replace(/[^\w\-\.]/g, "_");
+        const safe = (item.title || item.id.slice(0,6)).replace(/[^\w.-]/g, "_");
         canvases.push({ canvas, filename: `${expId}_${safe}.png` });
       } catch (e) { console.error("Export failed:", e); }
     }
@@ -1309,7 +1232,7 @@ export default function AnalysisTab({ projectId, triggerBatchReport, reportReque
           ignoreElements: (e) => e.classList.contains("recharts-tooltip-wrapper") || e.classList.contains("recharts-tooltip-cursor"),
         });
         const title = item.title || item.id.slice(0, 6);
-        const safe = title.replace(/[^\w\-\.]/g, "_");
+        const safe = title.replace(/[^\w.-]/g, "_");
         const selectedEntry = entries.find(e => e.experiment_id === expId);
         const prefix = selectedEntry ? experimentLabel(selectedEntry) : expId;
         chartFiles.push({ filename: `${prefix}_${safe}.png`, title, canvas: scaleCanvas(raw) });
@@ -1379,7 +1302,7 @@ export default function AnalysisTab({ projectId, triggerBatchReport, reportReque
       a.download = mdFilename; a.click();
       URL.revokeObjectURL(a.href);
     }
-  }, [projectId, selectedExpId, mainRaw, projects, getReportDirHandle, createReportDir, exportWidth, exportHeight, writeBlobToDirectory]);
+  }, [projectId, selectedExpId, mainRaw, projects, entries, getReportDirHandle, createReportDir, exportWidth, exportHeight, writeBlobToDirectory]);
 
   // ── Batch Report MD: all experiments → charts + project data tables ──────────
   const handleBatchReportMd = useCallback(async () => {
@@ -1485,7 +1408,7 @@ export default function AnalysisTab({ projectId, triggerBatchReport, reportReque
               ignoreElements: (e) => e.classList.contains("recharts-tooltip-wrapper") || e.classList.contains("recharts-tooltip-cursor"),
             });
             const title = item.title || item.id.slice(0, 6);
-            const safe = title.replace(/[^\w\-\.]/g, "_");
+            const safe = title.replace(/[^\w.-]/g, "_");
             const filename = `${projectId.slice(0, 8)}_project_${safe}.png`;
             await saveCapturedChart(scaleCanvas(raw), filename);
             projectCharts.push({ title, filename });
@@ -1520,7 +1443,7 @@ export default function AnalysisTab({ projectId, triggerBatchReport, reportReque
               ignoreElements: (e) => e.classList.contains("recharts-tooltip-wrapper") || e.classList.contains("recharts-tooltip-cursor"),
             });
             const title = item.title || item.id.slice(0, 6);
-            const safe = title.replace(/[^\w\-\.]/g, "_");
+            const safe = title.replace(/[^\w.-]/g, "_");
             const filename = `${safeFilePart(experimentLabel(entry), entry.experiment_id)}_${safe}.png`;
             await saveCapturedChart(scaleCanvas(raw), filename);
             rowCharts.push({ title, filename });
@@ -1617,7 +1540,7 @@ ${renderedHtml}
       link.click();
       URL.revokeObjectURL(link.href);
     }
-  }, [projectId, entries, getReportDirHandle, createReportDir, exportWidth, exportHeight, projects, waitForChartPanels, writeBlobToDirectory]);
+  }, [projectId, entries, createReportDir, exportWidth, exportHeight, projects, waitForChartPanels, writeBlobToDirectory, resolveReportDirHandle]);
 
   // Watch triggerBatchReport prop — run once entries are loaded
   useEffect(() => {
@@ -1664,7 +1587,7 @@ ${renderedHtml}
           try {
             const canvas = await html2canvas(el, { backgroundColor:"#ffffff", scale:2, useCORS:true, logging:false,
               ignoreElements: (e) => e.classList.contains("recharts-tooltip-wrapper") || e.classList.contains("recharts-tooltip-cursor") });
-            const safe = (item.title || item.id.slice(0,6)).replace(/[^\w\-\.]/g, "_");
+            const safe = (item.title || item.id.slice(0,6)).replace(/[^\w.-]/g, "_");
             scatterCanvases.push({ canvas, filename:`${safeFilePart(projectName, "project")}_scatter_${safe}.png` });
           } catch (e) { console.error(e); }
         }
@@ -1692,7 +1615,7 @@ ${renderedHtml}
           try {
             const canvas = await html2canvas(el, { backgroundColor:"#ffffff", scale:2, useCORS:true, logging:false,
               ignoreElements: (e) => e.classList.contains("recharts-tooltip-wrapper") || e.classList.contains("recharts-tooltip-cursor") });
-            const safe = (item.title || item.id.slice(0,6)).replace(/[^\w\-\.]/g, "_");
+            const safe = (item.title || item.id.slice(0,6)).replace(/[^\w.-]/g, "_");
             canvases.push({ canvas, filename:`${entry.experiment_id}_${safe}.png` });
           } catch (e) { console.error(e); }
         }
@@ -1781,14 +1704,14 @@ ${renderedHtml}
 
       {/* ── Experiment selector ── */}
       <Paper elevation={1} sx={{ p:1.5 }}>
-        <Typography variant="subtitle2" fontWeight="bold" sx={{ mb:1 }}>Experiment</Typography>
+        <Typography variant="subtitle2" sx={{ mb:1, fontWeight: "bold" }}>Experiment</Typography>
         {selectedEntry ? (
           <Chip label={shortLabel(selectedEntry)}
             color="primary" size="small" onDelete={()=>setSelectedExpId("")}
             sx={{ mb:1, fontSize:11, maxWidth:"100%" }}
           />
         ) : (
-          <Typography fontSize={11} color="text.secondary" sx={{ mb:1 }}>Not selected \u2014 choose from list</Typography>
+          <Typography color="text.secondary" sx={{ mb:1, fontSize: 11 }}>Not selected \u2014 choose from list</Typography>
         )}
         <Box sx={{ mb: 0.5 }}>
           <ExperimentFilterBar
@@ -1800,8 +1723,8 @@ ${renderedHtml}
         <Box sx={{ maxHeight:230, overflowY:"auto", border:"1px solid", borderColor:"divider", borderRadius:1 }}>
           {grouped.map(group=>(
             <Box key={group.key}>
-              <Box sx={{ px:1.5, py:0.4, bgcolor:"grey.200", position:"sticky", top:0, zIndex:1, display:"flex", alignItems:"center", justifyContent:"space-between" }}>
-                <Typography fontSize={10} fontWeight="bold" color="text.secondary">
+              <Box sx={{ px:1.5, py:0.4, bgcolor:"background.paper", position:"sticky", top:0, zIndex:1, display:"flex", alignItems:"center", justifyContent:"space-between", borderBottom:"1px solid", borderColor:"divider" }}>
+                <Typography color="text.secondary" sx={{ fontSize: 10, fontWeight: "bold" }}>
                   {group.key==="__none__" ? (projectId ? "PROJECT EXPERIMENTS" : "EXPERIMENTS") : `Project: ${group.label}`}
                 </Typography>
                 <Button size="small" variant="outlined" color="warning" disabled={batchExporting}
@@ -1823,13 +1746,13 @@ ${renderedHtml}
               })}
             </Box>
           ))}
-          {grouped.length===0 && <Typography fontSize={11} color="text.secondary" sx={{px:1.5,py:1}}>No results</Typography>}
+          {grouped.length===0 && <Typography color="text.secondary" sx={{ px:1.5,py:1, fontSize: 11 }}>No results</Typography>}
         </Box>
       </Paper>
 
       {/* ── Chart panels header ── */}
       <Box sx={{ display:"flex", alignItems:"center", gap:1, flexWrap:"wrap" }}>
-        <Typography variant="subtitle2" fontWeight="bold">Charts</Typography>
+        <Typography variant="subtitle2" sx={{ fontWeight: "bold" }}>Charts</Typography>
         <Button size="small" startIcon={<AddIcon/>} variant="contained"
           onClick={e=>projectId?addItemWithContext(projectId):(availableProjects.length>0?setAddMenuAnchor(e.currentTarget):addItemWithContext("main"))}
           sx={{ ml:0.5 }}>Add Chart</Button>
@@ -1881,14 +1804,14 @@ ${renderedHtml}
               ))}
             </Menu>
             {writeAllResult && writeAllStatus!=="idle" && (
-              <Typography fontSize={10} color={writeAllResult.failed>0?"warning.main":"success.main"} sx={{ alignSelf:"center" }}>
+              <Typography color={writeAllResult.failed>0?"warning.main":"success.main"} sx={{ alignSelf:"center", fontSize: 10 }}>
                 {writeAllResult.written} written{writeAllResult.skipped>0?`, ${writeAllResult.skipped} skipped`:""}{writeAllResult.failed>0?`, ${writeAllResult.failed} failed`:""}
               </Typography>
             )}
           </>
         ) : (
           <>
-            <Typography fontSize={11} color="warning.main" sx={{ alignSelf:"center" }}>
+            <Typography color="warning.main" sx={{ alignSelf:"center", fontSize: 11 }}>
               Exporting… {batchProgress.current}/{batchProgress.total}
             </Typography>
             <Button size="small" variant="contained" color="error"
@@ -1900,15 +1823,15 @@ ${renderedHtml}
         )}
         {/* Fixed export size */}
         <Box sx={{ display:"flex", alignItems:"center", gap:0.4, ml:0.5 }}>
-          <Typography fontSize={10} color="text.secondary">W</Typography>
+          <Typography color="text.secondary" sx={{ fontSize: 10 }}>W</Typography>
           <TextField size="small" value={exportWidth} placeholder="auto"
             onChange={e=>setExportWidth(e.target.value)}
             slotProps={{ htmlInput: { style:{fontSize:10, width:48, textAlign:"right"} } }} sx={{ width:64 }}/>
-          <Typography fontSize={10} color="text.secondary">H</Typography>
+          <Typography color="text.secondary" sx={{ fontSize: 10 }}>H</Typography>
           <TextField size="small" value={exportHeight} placeholder="auto"
             onChange={e=>setExportHeight(e.target.value)}
             slotProps={{ htmlInput: { style:{fontSize:10, width:48, textAlign:"right"} } }} sx={{ width:64 }}/>
-          <Typography fontSize={10} color="text.secondary">px</Typography>
+          <Typography color="text.secondary" sx={{ fontSize: 10 }}>px</Typography>
         </Box>
         {!projectId && (
         <Menu anchorEl={addMenuAnchor} open={!!addMenuAnchor} onClose={()=>setAddMenuAnchor(null)}>
@@ -1926,7 +1849,7 @@ ${renderedHtml}
       {/* ── EXPERIMENTS charts ── */}
       {!projectId&&mainItems.length>0&&(
         <Box>
-          <Typography fontSize={11} fontWeight="bold" color="text.secondary" sx={{ mb:0.5 }}>EXPERIMENTS</Typography>
+          <Typography color="text.secondary" sx={{ mb:0.5, fontSize: 11, fontWeight: "bold" }}>EXPERIMENTS</Typography>
           <Box sx={{ display:"grid", gridTemplateColumns:"repeat(3, 1fr)", gap:2, alignItems:"start" }}>
             {mainItems.map((item,idx)=>{
               const fn=selectedEntry&&item.pathCol?resolveFilename(selectedEntry,item.pathCol,mainRaw,projRaw,detailCache):null;
@@ -1969,7 +1892,7 @@ ${renderedHtml}
         <Box key={g.ctx}>
           <Box sx={{ display:"flex", alignItems:"center", gap:1, my:0.5 }}>
             <Divider sx={{ flex:1 }}/>
-            <Typography fontSize={11} fontWeight="bold" color="secondary.main">Project: {g.label}</Typography>
+            <Typography color="secondary.main" sx={{ fontSize: 11, fontWeight: "bold" }}>Project: {g.label}</Typography>
             <Button size="small" variant="outlined" color="secondary"
               onClick={()=>handleExportReportMd(g.ctx)}
               sx={{ fontSize:10, py:0.2, px:0.8, minWidth:0 }}>
@@ -2009,7 +1932,7 @@ ${renderedHtml}
 
       {(projectId ? !projItemGroups.find(g=>g.ctx===projectId) : displayItems.length===0) && (
         <Paper sx={{p:4,textAlign:"center"}} elevation={1}>
-          <Typography color="text.secondary" fontSize={13}>Click "Add Chart" to add a graph panel</Typography>
+          <Typography color="text.secondary" sx={{ fontSize: 13 }}>Click "Add Chart" to add a graph panel</Typography>
         </Paper>
       )}
     </Box>
@@ -2045,7 +1968,7 @@ function DisplayItemPanel({
   // Local draft -- all edit-panel changes live here until Save
   const [draft, setDraft] = useState<DisplayItem>(()=>({...item}));
   // Sync draft when item identity changes (new chart panel)
-  useEffect(()=>{ setDraft({...item}); }, [item.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(()=>{ setDraft({...item}); }, [item.id]); // eslint-disable-line react-hooks/exhaustive-deps, react-hooks/set-state-in-effect -- intentional: resync draft when switching to a different panel
   // Full sync from item when edit panel opens, so draft reflects latest saved state
   const prevEditingRef = useRef(item.editing);
   useEffect(()=>{
@@ -2075,21 +1998,28 @@ function DisplayItemPanel({
   const [localDs, setLocalDs] = useState(draft.downsample);
   const [localXL, setLocalXL] = useState(draft.xLabel);
   const [localYL, setLocalYL] = useState(draft.yLabel);
-  useEffect(()=>setLocalDs(draft.downsample), [draft.downsample]);
-  useEffect(()=>setLocalXL(draft.xLabel),     [draft.xLabel]);
-  useEffect(()=>setLocalYL(draft.yLabel),     [draft.yLabel]);
+  useEffect(()=>setLocalDs(draft.downsample), [draft.downsample]); // eslint-disable-line react-hooks/set-state-in-effect -- intentional: resync local draft from prop
+  useEffect(()=>setLocalXL(draft.xLabel),     [draft.xLabel]); // eslint-disable-line react-hooks/set-state-in-effect -- intentional: resync local draft from prop
+  useEffect(()=>setLocalYL(draft.yLabel),     [draft.yLabel]); // eslint-disable-line react-hooks/set-state-in-effect -- intentional: resync local draft from prop
 
   // Write-to-DB state
   const [writeStatus, setWriteStatus] = useState<Record<string, "idle"|"writing"|"ok"|"error">>({}); 
 
   const effectiveX = (draft.xCol&&availHeaders.includes(draft.xCol))?draft.xCol:"";
-  const activeRangeSeries = draft.rangeFilterEnabled ? (draft.rangeFilterSeries ?? []) : [];
-  const effectiveY = [
-    ...draft.yCols.filter(y=>availHeaders.includes(y)),
-    ...activeRangeSeries.map(series=>series.id),
-  ];
+  const activeRangeSeries = useMemo(
+    () => draft.rangeFilterEnabled ? (draft.rangeFilterSeries ?? []) : [],
+    [draft.rangeFilterEnabled, draft.rangeFilterSeries],
+  );
+  const effectiveY = useMemo(
+    () => [
+      ...draft.yCols.filter(y=>availHeaders.includes(y)),
+      ...activeRangeSeries.map(series=>series.id),
+    ],
+    [draft.yCols, availHeaders, activeRangeSeries],
+  );
   const rangeFilteredRows = useMemo(
     () => rows ? withRangeFilteredRows(rows, draft) : [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- withRangeFilteredRows only reads rangeFilterEnabled/rangeFilterSeries from draft; depending on the whole object would force recompute on unrelated draft edits
     [rows, draft.rangeFilterEnabled, draft.rangeFilterSeries],
   );
   const effectiveZ = (draft.zCol&&availHeaders.includes(draft.zCol))?draft.zCol:"";
@@ -2157,7 +2087,7 @@ function DisplayItemPanel({
       }
       return pt;
     });
-  }, [rangeFilteredRows, effectiveX, effectiveY, activeRangeSeries, draft.seriesStyles, availHeaders, draft.pfEnabled, draft.pfSeries, pfComputed]);
+  }, [rows, rangeFilteredRows, effectiveX, effectiveY, activeRangeSeries, draft.seriesStyles, availHeaders, draft.pfEnabled, draft.pfSeries, pfComputed]);
 
   // X-range average values — uses chartData2D rows so PF series are included
   const avgValues = useMemo<{rangeId:string;rangeLabel:string;col:string;colLabel:string;val:number;color:string}[]>(()=>{
@@ -2179,7 +2109,7 @@ function DisplayItemPanel({
     }
     const result: {rangeId:string;rangeLabel:string;col:string;colLabel:string;val:number;color:string}[] = [];
     for (const ar of ranges) {
-      const inRange = getAverageRows(chartData2D, effectiveX, ar);
+      const inRange = getAverageRows(chartData2D as unknown as Record<string, number>[], effectiveX, ar);
       if (inRange.length === 0) continue;
       // Raw Y cols + PF series
       const pfCols = draft.pfEnabled ? (draft.pfSeries ?? []).map(pf => pf.id) : [];
@@ -2199,7 +2129,7 @@ function DisplayItemPanel({
       }
     }
     return result;
-  }, [draft.avgRanges, effectiveX, effectiveY, activeRangeSeries, chartData2D, draft.pfEnabled, draft.pfSeries, draft.seriesStyles]);
+  }, [draft, effectiveX, effectiveY, activeRangeSeries, chartData2D]);
 
 
 
@@ -2220,8 +2150,7 @@ function DisplayItemPanel({
       }
     });
     return map;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveY.join(","), draft.seriesTypes, draft.seriesStyles, colMinMax, availHeaders]);
+  }, [effectiveY, draft.seriesTypes, draft.seriesStyles, colMinMax, availHeaders]);
 
   const updateStyle = (col: string, patch: Partial<SeriesStyle>) => {
     const i=draft.yCols.indexOf(col);
@@ -2329,7 +2258,7 @@ function DisplayItemPanel({
     const maxPct = Math.max(...pct.flat());
     return { pct, xMin, xMax, xStep, xNum, yMin, yMax, yStep, yNum,
              xCol:effectiveX, yCol, total, maxPct };
-  },[readyDist, rangeFilteredRows, effectiveX, effectiveY, draft.distXMin, draft.distXMax, draft.distYMin, draft.distYMax, draft.distXStep, draft.distYStep]);
+  },[readyDist, rows, rangeFilteredRows, effectiveX, effectiveY, draft.distXMin, draft.distXMax, draft.distYMin, draft.distYMax, draft.distXStep, draft.distYStep]);
 
   const xDomain: [any,any]|undefined=(draft.xMin!==""||draft.xMax!=="")
     ?[parseNum(draft.xMin)??"auto",parseNum(draft.xMax)??"auto"]:undefined;
@@ -2344,16 +2273,16 @@ function DisplayItemPanel({
       {/* ── Header ── */}
       <Box sx={{
         display:"flex", alignItems:"center", gap:0.5, px:1.5, py:0.6,
-        bgcolor:"grey.100", borderBottom:"1px solid", borderColor:"divider", flexWrap:"wrap",
+        bgcolor:"action.hover", borderBottom:"1px solid", borderColor:"divider", flexWrap:"wrap",
       }}>
-        <Typography fontSize={12} fontWeight="bold" color="text.secondary" sx={{ mr:0.3 }}>#{index+1}</Typography>
+        <Typography color="text.secondary" sx={{ mr:0.3, fontSize: 12, fontWeight: "bold" }}>#{index+1}</Typography>
         <TextField size="small" variant="standard" placeholder="Title"
           value={item.title} onChange={e=>{ onUpdate({title:e.target.value}); draftUpdate({title:e.target.value}); }}
           slotProps={{ htmlInput: { style:{fontSize:13,fontWeight:"bold"} } }} sx={{ flexGrow:1, minWidth:60 }}
         />
         {/* Downsample */}
         <Box sx={{ display:"flex", alignItems:"center", gap:0.4, flexShrink:0 }}>
-          <Typography fontSize={10} color="text.secondary">1/</Typography>
+          <Typography color="text.secondary" sx={{ fontSize: 10 }}>1/</Typography>
           <TextField size="small" value={localDs}
             onChange={e=>setLocalDs(e.target.value as any)}
             onBlur={()=>{const n=Math.max(1,Math.min(10000,parseInt(String(localDs),10)||1));setLocalDs(n);draftUpdate({downsample:n});}}
@@ -2413,18 +2342,18 @@ function DisplayItemPanel({
                   </FormControl>
                   {resolvedFile&&<Chip label={resolvedFile} size="small" sx={{ fontSize:10 }}/>}
                   {draft.pathCol&&selectedEntry&&!resolvedFile&&!isLoadingFile&&(
-                    <Typography fontSize={11} color="warning.main">Path not set</Typography>
+                    <Typography color="warning.main" sx={{ fontSize: 11 }}>Path not set</Typography>
                   )}
                 </>
               )}
               {draft.chartMode === "exp" && (
-                <Typography fontSize={12} color="secondary.main" fontWeight="bold">
+                <Typography color="secondary.main" sx={{ fontSize: 12, fontWeight: "bold" }}>
                   Experiment Scatter — {expContextEntries.length} experiments
                   {expLoading && <span style={{ marginLeft:8, opacity:0.7 }}>Loading…</span>}
                 </Typography>
               )}
               <Box sx={{ display:"flex", alignItems:"center", gap:0.5 }}>
-                <Typography fontSize={12} color="text.secondary">Mode:</Typography>
+                <Typography color="text.secondary" sx={{ fontSize: 12 }}>Mode:</Typography>
                 {(["2d","3d","dist","exp"] as ChartMode[]).map(m=>(
                   <Button key={m} size="small" variant={draft.chartMode===m?"contained":"outlined"}
                     onClick={()=>draftUpdate({chartMode:m})}
@@ -2434,7 +2363,7 @@ function DisplayItemPanel({
                 ))}
               </Box>
               <Box sx={{ display:"flex", alignItems:"center", gap:0.5 }}>
-                <Typography fontSize={12} color="text.secondary">BG:</Typography>
+                <Typography color="text.secondary" sx={{ fontSize: 12 }}>BG:</Typography>
                 <input type="color" value={draft.chartBgColor}
                   onChange={e=>draftUpdate({chartBgColor:e.target.value})}
                   style={{ width:36, height:26, border:"1px solid #bbb", borderRadius:4, cursor:"pointer", padding:1 }}
@@ -2443,12 +2372,12 @@ function DisplayItemPanel({
               <FormControlLabel
                 control={<Checkbox size="small" sx={{ py:0.1 }} checked={draft.showLegend !== false}
                   onChange={e=>draftUpdate({showLegend:e.target.checked})}/>}
-                label={<Typography fontSize={12}>Legend</Typography>}
+                label={<Typography sx={{ fontSize: 12 }}>Legend</Typography>}
               />
               <FormControlLabel
                 control={<Checkbox size="small" sx={{ py:0.1 }} checked={!!draft.invertY}
                   onChange={e=>draftUpdate({invertY:e.target.checked})}/>}
-                label={<Typography fontSize={12}>Invert Y</Typography>}
+                label={<Typography sx={{ fontSize: 12 }}>Invert Y</Typography>}
               />
             </Box>
 
@@ -2457,7 +2386,7 @@ function DisplayItemPanel({
               <Box sx={{ display:"flex", flexDirection:"column", gap:0.8 }}>
                 {/* X */}
                 <Box>
-                  <Typography variant="caption" color="text.secondary" display="block" sx={{ mb:0.3 }}>
+                  <Typography variant="caption" color="text.secondary" sx={{ mb:0.3, display: "block" }}>
                     X axis{xColMissing&&<Chip label={`"${item.xCol}" not found`} size="small" color="warning" sx={{ml:1,fontSize:10}}/>}
                   </Typography>
                   <Box sx={{ display:"flex", gap:0.4, flexWrap:"wrap" }}>
@@ -2470,7 +2399,7 @@ function DisplayItemPanel({
                 </Box>
                 {/* Y */}
                 <Box>
-                  <Typography variant="caption" color="text.secondary" display="block" sx={{ mb:0.3 }}>
+                  <Typography variant="caption" color="text.secondary" sx={{ mb:0.3, display: "block" }}>
                     {item.chartMode==="3d"?"Y axis (pick one)":"Y axis / series order (↑↓ to reorder)"}
                     {yColsMissing.length>0&&<Chip label={`"${yColsMissing.join(", ")}" not found`} size="small" color="warning" sx={{ml:1,fontSize:10}}/>}
                     {(draft.hiddenYCols??[]).length>0&&(
@@ -2510,12 +2439,12 @@ function DisplayItemPanel({
                                 ?<VisibilityOffIcon sx={{fontSize:13,color:"warning.main"}}/>
                                 :<VisibilityIcon sx={{fontSize:13,color:"primary.main"}}/>}
                             </IconButton>
-                            <Typography fontSize={11} sx={{ flex:1, fontWeight:500, color:isYCol?"text.primary":"primary.main" }}>
+                            <Typography sx={{ flex:1, fontWeight:500, color:isYCol?"text.primary":"primary.main", fontSize: 11 }}>
                               {isYCol ? id : pf ? (pf.label || `${pf.yCol}_pf`) : (rangeSeries?.label || `${rangeSeries?.yCol}_range`)}
                             </Typography>
-                            {!isYCol&&pf&&<Typography fontSize={9} sx={{ bgcolor:"primary.50", color:"primary.main", px:0.4, borderRadius:0.5, flexShrink:0 }}>PF</Typography>}
-                            {!isYCol&&rangeSeries&&<Typography fontSize={9} sx={{ bgcolor:"warning.50", color:"warning.dark", px:0.4, borderRadius:0.5, flexShrink:0 }}>RANGE</Typography>}
-                            {isYCol&&availHeaders.length>0&&!availHeaders.includes(id)&&<Typography fontSize={9} color="warning.main" sx={{flexShrink:0}}>!</Typography>}
+                            {!isYCol&&pf&&<Typography sx={{ bgcolor:"primary.50", color:"primary.main", px:0.4, borderRadius:0.5, flexShrink:0, fontSize: 9 }}>PF</Typography>}
+                            {!isYCol&&rangeSeries&&<Typography sx={{ bgcolor:"warning.50", color:"warning.dark", px:0.4, borderRadius:0.5, flexShrink:0, fontSize: 9 }}>RANGE</Typography>}
+                            {isYCol&&availHeaders.length>0&&!availHeaders.includes(id)&&<Typography color="warning.main" sx={{ flexShrink:0, fontSize: 9 }}>!</Typography>}
                             <IconButton size="small" disabled={si===0} title="Move toward back" sx={{ p:0.2 }}
                               onClick={()=>{
                                 const ns=[...settingsSeriesOrder]; [ns[si-1],ns[si]]=[ns[si],ns[si-1]];
@@ -2556,7 +2485,7 @@ function DisplayItemPanel({
                 {/* Z axis: depth in 3D, color col in 2D */}
                 {item.xCol && availHeaders.length > 0 && (
                   <Box>
-                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mb:0.3 }}>
+                    <Typography variant="caption" color="text.secondary" sx={{ mb:0.3, display: "block" }}>
                       Z axis{item.chartMode==="2d" ? " (color col  Eauto-enables colormap on scatter)" : " (depth)"}
                       {zColMissing&&<Chip label={`"${item.zCol}" not found`} size="small" color="warning" sx={{ml:1,fontSize:10}}/>}
                     </Typography>
@@ -2577,39 +2506,39 @@ function DisplayItemPanel({
 
             {/* Axis labels & ranges */}
             <Box>
-              <Typography variant="caption" color="text.secondary" display="block" sx={{ mb:0.5 }}>Axis labels &amp; ranges</Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ mb:0.5, display: "block" }}>Axis labels &amp; ranges</Typography>
               <Box sx={{ display:"flex", flexDirection:"column", gap:0.6 }}>
                 {draft.chartMode !== "dist" ? (
                   <>
                     <Box sx={{ display:"flex", alignItems:"center", gap:1, flexWrap:"wrap" }}>
-                      <Typography fontSize={11} color="text.secondary" sx={{ minWidth:14 }}>X</Typography>
+                      <Typography color="text.secondary" sx={{ minWidth:14, fontSize: 11 }}>X</Typography>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.5 }}>
-                        <Typography fontSize={10} color="text.secondary">Label</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 10 }}>Label</Typography>
                         <TextField size="small" value={localXL} placeholder={effectiveX||"X"}
                           onChange={e=>setLocalXL(e.target.value)} onBlur={()=>draftUpdate({xLabel:localXL})}
                           onKeyDown={e=>{if(e.key==="Enter"){draftUpdate({xLabel:localXL});(e.target as HTMLInputElement).blur();}}}
                           slotProps={{ htmlInput: { style:{fontSize:11,width:90} } }} sx={{ width:112 }}/>
                       </Box>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.4 }}>
-                        <Typography fontSize={10} color="text.secondary">Range</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 10 }}>Range</Typography>
                         <NumInput value={draft.xMin} width={60} onChange={v=>draftUpdate({xMin:v})}/>
-                        <Typography fontSize={10}>~</Typography>
+                        <Typography sx={{ fontSize: 10 }}>~</Typography>
                         <NumInput value={draft.xMax} width={60} onChange={v=>draftUpdate({xMax:v})}/>
                       </Box>
                     </Box>
                     <Box sx={{ display:"flex", alignItems:"center", gap:1, flexWrap:"wrap" }}>
-                      <Typography fontSize={11} color="text.secondary" sx={{ minWidth:14 }}>Y</Typography>
+                      <Typography color="text.secondary" sx={{ minWidth:14, fontSize: 11 }}>Y</Typography>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.5 }}>
-                        <Typography fontSize={10} color="text.secondary">Label</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 10 }}>Label</Typography>
                         <TextField size="small" value={localYL} placeholder={effectiveY.join(",")||"Y"}
                           onChange={e=>setLocalYL(e.target.value)} onBlur={()=>draftUpdate({yLabel:localYL})}
                           onKeyDown={e=>{if(e.key==="Enter"){draftUpdate({yLabel:localYL});(e.target as HTMLInputElement).blur();}}}
                           slotProps={{ htmlInput: { style:{fontSize:11,width:90} } }} sx={{ width:112 }}/>
                       </Box>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.4 }}>
-                        <Typography fontSize={10} color="text.secondary">Range</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 10 }}>Range</Typography>
                         <NumInput value={draft.yMin} width={60} onChange={v=>draftUpdate({yMin:v})}/>
-                        <Typography fontSize={10}>~</Typography>
+                        <Typography sx={{ fontSize: 10 }}>~</Typography>
                         <NumInput value={draft.yMax} width={60} onChange={v=>draftUpdate({yMax:v})}/>
                       </Box>
                     </Box>
@@ -2617,54 +2546,54 @@ function DisplayItemPanel({
                 ) : (
                   <>
                     <Box sx={{ display:"flex", alignItems:"center", gap:1, flexWrap:"wrap" }}>
-                      <Typography fontSize={11} color="text.secondary" sx={{ minWidth:14 }}>X</Typography>
+                      <Typography color="text.secondary" sx={{ minWidth:14, fontSize: 11 }}>X</Typography>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.5 }}>
-                        <Typography fontSize={10} color="text.secondary">Label</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 10 }}>Label</Typography>
                         <TextField size="small" value={localXL} placeholder={effectiveX||"X"}
                           onChange={e=>setLocalXL(e.target.value)} onBlur={()=>draftUpdate({xLabel:localXL})}
                           onKeyDown={e=>{if(e.key==="Enter"){draftUpdate({xLabel:localXL});(e.target as HTMLInputElement).blur();}}}
                           slotProps={{ htmlInput: { style:{fontSize:11,width:90} } }} sx={{ width:112 }}/>
                       </Box>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.4 }}>
-                        <Typography fontSize={10} color="text.secondary">Range</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 10 }}>Range</Typography>
                         <NumInput value={draft.distXMin} width={60} onChange={v=>draftUpdate({distXMin:v})}/>
-                        <Typography fontSize={10}>~</Typography>
+                        <Typography sx={{ fontSize: 10 }}>~</Typography>
                         <NumInput value={draft.distXMax} width={60} onChange={v=>draftUpdate({distXMax:v})}/>
                       </Box>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.4 }}>
-                        <Typography fontSize={10} color="text.secondary">Step</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 10 }}>Step</Typography>
                         <NumInput value={draft.distXStep} width={60} onChange={v=>draftUpdate({distXStep:v})}/>
                       </Box>
                     </Box>
                     <Box sx={{ display:"flex", alignItems:"center", gap:1, flexWrap:"wrap" }}>
-                      <Typography fontSize={11} color="text.secondary" sx={{ minWidth:14 }}>Y</Typography>
+                      <Typography color="text.secondary" sx={{ minWidth:14, fontSize: 11 }}>Y</Typography>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.5 }}>
-                        <Typography fontSize={10} color="text.secondary">Label</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 10 }}>Label</Typography>
                         <TextField size="small" value={localYL} placeholder={effectiveY.join(",")||"Y"}
                           onChange={e=>setLocalYL(e.target.value)} onBlur={()=>draftUpdate({yLabel:localYL})}
                           onKeyDown={e=>{if(e.key==="Enter"){draftUpdate({yLabel:localYL});(e.target as HTMLInputElement).blur();}}}
                           slotProps={{ htmlInput: { style:{fontSize:11,width:90} } }} sx={{ width:112 }}/>
                       </Box>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.4 }}>
-                        <Typography fontSize={10} color="text.secondary">Range</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 10 }}>Range</Typography>
                         <NumInput value={draft.distYMin} width={60} onChange={v=>draftUpdate({distYMin:v})}/>
-                        <Typography fontSize={10}>~</Typography>
+                        <Typography sx={{ fontSize: 10 }}>~</Typography>
                         <NumInput value={draft.distYMax} width={60} onChange={v=>draftUpdate({distYMax:v})}/>
                       </Box>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.4 }}>
-                        <Typography fontSize={10} color="text.secondary">Step</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 10 }}>Step</Typography>
                         <NumInput value={draft.distYStep} width={60} onChange={v=>draftUpdate({distYStep:v})}/>
                       </Box>
                     </Box>
-                    <Typography fontSize={10} color="text.secondary" sx={{ pl:"20px" }}>(range &amp; step: auto if blank)</Typography>
+                    <Typography color="text.secondary" sx={{ pl:"20px", fontSize: 10 }}>(range &amp; step: auto if blank)</Typography>
                     <Box sx={{ display:"flex", alignItems:"center", gap:1, flexWrap:"wrap" }}>
-                      <Typography fontSize={11} color="text.secondary" sx={{ minWidth:14 }}>C</Typography>
+                      <Typography color="text.secondary" sx={{ minWidth:14, fontSize: 11 }}>C</Typography>
                       <Box sx={{ display:"flex", alignItems:"center", gap:0.4 }}>
-                        <Typography fontSize={10} color="text.secondary">Cmap</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 10 }}>Cmap</Typography>
                         <NumInput value={draft.distCmapMin} width={60} onChange={v=>draftUpdate({distCmapMin:v})}/>
-                        <Typography fontSize={10}>~</Typography>
+                        <Typography sx={{ fontSize: 10 }}>~</Typography>
                         <NumInput value={draft.distCmapMax} width={60} onChange={v=>draftUpdate({distCmapMax:v})}/>
-                        <Typography fontSize={10} color="text.secondary">% (auto if blank)</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 10 }}>% (auto if blank)</Typography>
                       </Box>
                     </Box>
                   </>
@@ -2675,13 +2604,13 @@ function DisplayItemPanel({
             {/* Exp scatter axis selectors */}
             {draft.chartMode === "exp" && (
               <Box sx={{ display:"flex", flexDirection:"column", gap:0.8 }}>
-                {expLoading && <Typography fontSize={11} color="text.secondary">Loading columns…</Typography>}
+                {expLoading && <Typography color="text.secondary" sx={{ fontSize: 11 }}>Loading columns…</Typography>}
                 {!expLoading && expAvailCols.length === 0 && (
-                  <Typography fontSize={11} color="warning.main">No numeric columns found (int/float)</Typography>
+                  <Typography color="warning.main" sx={{ fontSize: 11 }}>No numeric columns found (int/float)</Typography>
                 )}
                 {/* X axis — dropdown */}
                 <Box sx={{ display:"flex", alignItems:"center", gap:1 }}>
-                  <Typography fontSize={12} color="text.secondary" sx={{ minWidth:46 }}>X axis</Typography>
+                  <Typography color="text.secondary" sx={{ minWidth:46, fontSize: 12 }}>X axis</Typography>
                   <FormControl size="small" sx={{ minWidth:240 }}>
                     <InputLabel sx={{ fontSize:12 }}>Column (numeric)</InputLabel>
                     <Select label="Column (numeric)" value={expAvailCols.includes(draft.xCol) ? draft.xCol : ""}
@@ -2695,7 +2624,7 @@ function DisplayItemPanel({
                 {/* Y axis — dropdown to add + list of selected */}
                 <Box>
                   <Box sx={{ display:"flex", alignItems:"center", gap:1, mb:0.5 }}>
-                    <Typography fontSize={12} color="text.secondary" sx={{ minWidth:46 }}>Y axis</Typography>
+                    <Typography color="text.secondary" sx={{ minWidth:46, fontSize: 12 }}>Y axis</Typography>
                     <FormControl size="small" sx={{ minWidth:240 }}>
                       <InputLabel sx={{ fontSize:12 }}>Add column…</InputLabel>
                       <Select label="Add column…" value=""
@@ -2720,7 +2649,7 @@ function DisplayItemPanel({
                           borderRadius:0.5, px:0.5, py:0.2, maxWidth:320 }}>
                           <Box sx={{ width:12, height:12, borderRadius:"50%", flexShrink:0,
                             bgcolor: getSeriesStyle(draft.seriesStyles, col, i).color }}/>
-                          <Typography fontSize={11} sx={{ flex:1 }}>{col}</Typography>
+                          <Typography sx={{ flex:1, fontSize: 11 }}>{col}</Typography>
                           <IconButton size="small" color="error" sx={{ p:0.2 }}
                             onClick={()=>{const p={yCols:draft.yCols.filter(y=>y!==col)};onUpdate(p);draftUpdate(p);}}>
                             <DeleteIcon sx={{ fontSize:13 }}/>
@@ -2732,12 +2661,12 @@ function DisplayItemPanel({
                 </Box>
                 {/* Axis labels */}
                 <Box sx={{ display:"flex", gap:1, flexWrap:"wrap", alignItems:"center" }}>
-                  <Typography fontSize={11} color="text.secondary">X Label</Typography>
+                  <Typography color="text.secondary" sx={{ fontSize: 11 }}>X Label</Typography>
                   <TextField size="small" value={localXL} placeholder={draft.xCol||"X"}
                     onChange={e=>setLocalXL(e.target.value)} onBlur={()=>draftUpdate({xLabel:localXL})}
                     onKeyDown={e=>{if(e.key==="Enter"){draftUpdate({xLabel:localXL});(e.target as HTMLInputElement).blur();}}}
                     slotProps={{ htmlInput: { style:{fontSize:11,width:90} } }} sx={{ width:112 }}/>
-                  <Typography fontSize={11} color="text.secondary">Y Label</Typography>
+                  <Typography color="text.secondary" sx={{ fontSize: 11 }}>Y Label</Typography>
                   <TextField size="small" value={localYL} placeholder={draft.yCols.join(",")||"Y"}
                     onChange={e=>setLocalYL(e.target.value)} onBlur={()=>draftUpdate({yLabel:localYL})}
                     onKeyDown={e=>{if(e.key==="Enter"){draftUpdate({yLabel:localYL});(e.target as HTMLInputElement).blur();}}}
@@ -2749,7 +2678,7 @@ function DisplayItemPanel({
             {/* Per-series style */}
             {draft.yCols.length>0&&(draft.chartMode==="exp"?expAvailCols.length>0:availHeaders.length>0)&&(
               <Box>
-                <Typography variant="caption" color="text.secondary" display="block" sx={{ mb:0.5 }}>Series style</Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ mb:0.5, display: "block" }}>Series style</Typography>
                 {draft.yCols.map((col,i)=>(
                   <SeriesStyleRow key={col} col={col} index={i} item={draft}
                     seriesType={draft.seriesTypes[col]??"line"}
@@ -2767,14 +2696,14 @@ function DisplayItemPanel({
                 <FormControlLabel
                   control={<Checkbox size="small" sx={{ py:0.1 }} checked={draft.rangeFilterEnabled??false}
                     onChange={e=>draftUpdate({rangeFilterEnabled:e.target.checked})}/>}
-                  label={<Typography fontSize={12}>Y range filter (derived series)</Typography>}
+                  label={<Typography sx={{ fontSize: 12 }}>Y range filter (derived series)</Typography>}
                 />
                 {draft.rangeFilterEnabled && (
                   <Box sx={{ pl:1, display:"flex", flexDirection:"column", gap:0.7, mt:0.5 }}>
                     {(draft.rangeFilterSeries??[]).map((series, si)=>(
                       <Box key={series.id} sx={{ display:"flex", gap:0.8, alignItems:"center", flexWrap:"wrap",
                         pl:0.5, borderLeft:"3px solid", borderColor:series.color, py:0.4, pr:0.5,
-                        bgcolor:"grey.50", borderRadius:"0 4px 4px 0", opacity:series.hidden?0.45:1 }}>
+                        bgcolor:"action.hover", borderRadius:"0 4px 4px 0", opacity:series.hidden?0.45:1 }}>
                         <FormControl size="small" sx={{ minWidth:130 }}>
                           <InputLabel sx={{ fontSize:11 }}>Source Y</InputLabel>
                           <Select label="Source Y" value={series.yCol}
@@ -2794,7 +2723,7 @@ function DisplayItemPanel({
                             const next=[...(draft.rangeFilterSeries??[])];
                             next[si]={...series,min:v}; draftUpdate({rangeFilterSeries:next});
                           }}/>
-                        <Typography fontSize={10} color="text.secondary">to</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 10 }}>to</Typography>
                         <NumInput type="number" value={series.max} width={68} placeholder="max"
                           onChange={v=>{
                             const next=[...(draft.rangeFilterSeries??[])];
@@ -2866,25 +2795,25 @@ function DisplayItemPanel({
                 <FormControlLabel
                   control={<Checkbox size="small" sx={{ py:0.1 }} checked={draft.pfEnabled??false}
                     onChange={e=>draftUpdate({pfEnabled:e.target.checked})}/>}
-                  label={<Typography fontSize={12}>Percentile filter (rolling window)</Typography>}
+                  label={<Typography sx={{ fontSize: 12 }}>Percentile filter (rolling window)</Typography>}
                 />
                 {draft.pfEnabled && (
                   <Box sx={{ pl:1, display:"flex", flexDirection:"column", gap:1, mt:0.5 }}>
                     {/* Window size and percentile */}
                     <Box sx={{ display:"flex", gap:1, flexWrap:"wrap", alignItems:"center" }}>
-                      <Typography fontSize={11} color="text.secondary">Window</Typography>
+                      <Typography color="text.secondary" sx={{ fontSize: 11 }}>Window</Typography>
                       <NumInput value={draft.pfWindowN??"11"} width={50} placeholder="11"
                         onChange={v=>{ const n=parseInt(v,10)||11; draftUpdate({pfWindowN:String(n%2===0?n+1:n)}); }}/>
-                      <Typography fontSize={11} color="text.secondary">pt (odd)</Typography>
-                      <Typography fontSize={11} color="text.secondary" sx={{ ml:1 }}>Percentile</Typography>
+                      <Typography color="text.secondary" sx={{ fontSize: 11 }}>pt (odd)</Typography>
+                      <Typography color="text.secondary" sx={{ ml:1, fontSize: 11 }}>Percentile</Typography>
                       <NumInput value={draft.pfPercent??"50"} width={46} placeholder="50" onChange={v=>draftUpdate({pfPercent:v})}/>
-                      <Typography fontSize={11} color="text.secondary">%</Typography>
+                      <Typography color="text.secondary" sx={{ fontSize: 11 }}>%</Typography>
                     </Box>
                     {/* Filtered series list */}
                     {(draft.pfSeries??[]).map((pf, pi)=>(
                       <Box key={pf.id} sx={{ display:"flex", gap:0.8, alignItems:"center", flexWrap:"wrap",
                         pl:0.5, borderLeft:"3px solid", borderColor:pf.color, py:0.4, pr:0.5,
-                        bgcolor:"grey.50", borderRadius:"0 4px 4px 0",
+                        bgcolor:"action.hover", borderRadius:"0 4px 4px 0",
                         opacity: pf.hidden ? 0.45 : 1 }}>
                         <IconButton size="small" sx={{ p:0.2 }}
                           onClick={()=>{ const ns=[...(draft.pfSeries??[])]; ns[pi]={...pf,hidden:!pf.hidden}; draftUpdate({pfSeries:ns}); onUpdate({pfSeries:ns}); }}>
@@ -2980,7 +2909,7 @@ function DisplayItemPanel({
             {draft.chartMode==="2d" && effectiveX && effectiveY.length>0 && (
               <Box>
                 <Box sx={{ display:"flex", alignItems:"center", gap:0.5 }}>
-                  <Typography fontSize={12} fontWeight={500}>X-range averages</Typography>
+                  <Typography sx={{ fontSize: 12, fontWeight: 500 }}>X-range averages</Typography>
                   <IconButton size="small" color="primary"
                     onClick={()=>{
                       const newAr: AvgRangeConfig = { id: crypto.randomUUID(), xMin:"", xMax:"", mode:"value", yCols:[], label:"" };
@@ -3001,14 +2930,14 @@ function DisplayItemPanel({
                   };
                   return (
                     <Box key={ar.id} sx={{ mt:0.5, pl:1, borderLeft:"3px solid", borderColor:"info.main",
-                      bgcolor:"grey.50", borderRadius:"0 4px 4px 0", py:0.5, pr:0.5,
+                      bgcolor:"action.hover", borderRadius:"0 4px 4px 0", py:0.5, pr:0.5,
                       display:"flex", flexDirection:"column", gap:0.5 }}>
                       {/* Row 1: label + x range + delete */}
                       <Box sx={{ display:"flex", gap:0.5, alignItems:"center", flexWrap:"wrap" }}>
                         <TextField size="small" placeholder="label" value={ar.label}
                           onChange={e=>updateRange({label:e.target.value})}
                           slotProps={{ htmlInput: { style:{fontSize:11,width:80} } }} sx={{ width:100 }}/>
-                        <Typography fontSize={11} color="text.secondary">X:</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 11 }}>X:</Typography>
                         {(["value", "percent", "all"] as const).map(mode=>(
                           <Button key={mode} size="small" variant={rangeMode===mode?"contained":"outlined"}
                             onClick={()=>updateRange({mode,...(mode==="all"?{xMin:"",xMax:""}:{})})}
@@ -3017,16 +2946,16 @@ function DisplayItemPanel({
                           </Button>
                         ))}
                         {rangeMode==="all" ? (
-                          <Typography fontSize={10} color="text.secondary">全X範囲</Typography>
+                          <Typography color="text.secondary" sx={{ fontSize: 10 }}>全X範囲</Typography>
                         ) : (
                           <>
                             <NumInput value={ar.xMin} width={48} placeholder={rangeMode==="percent"?"0":"min"}
                               onChange={v=>updateRange({xMin:v})}/>
-                            {rangeMode==="percent"&&<Typography fontSize={10}>%</Typography>}
-                            <Typography fontSize={11}>～</Typography>
+                            {rangeMode==="percent"&&<Typography sx={{ fontSize: 10 }}>%</Typography>}
+                            <Typography sx={{ fontSize: 11 }}>～</Typography>
                             <NumInput value={ar.xMax} width={48} placeholder={rangeMode==="percent"?"100":"max"}
                               onChange={v=>updateRange({xMax:v})}/>
-                            {rangeMode==="percent"&&<Typography fontSize={10}>%</Typography>}
+                            {rangeMode==="percent"&&<Typography sx={{ fontSize: 10 }}>%</Typography>}
                           </>
                         )}
                         <IconButton size="small" color="error"
@@ -3036,7 +2965,7 @@ function DisplayItemPanel({
                       </Box>
                       {/* Row 2: Y cols selector (empty = all) */}
                       <Box sx={{ display:"flex", gap:0.3, flexWrap:"wrap", alignItems:"center" }}>
-                        <Typography fontSize={10} color="text.secondary" sx={{ mr:0.2 }}>Y (empty=all):</Typography>
+                        <Typography color="text.secondary" sx={{ mr:0.2, fontSize: 10 }}>Y (empty=all):</Typography>
                         {effectiveY.map(col=>(
                           <FormControlLabel key={col}
                             control={<Checkbox size="small" sx={{ py:0.1 }} checked={ar.yCols.includes(col)}
@@ -3044,7 +2973,7 @@ function DisplayItemPanel({
                                 const nc = e.target.checked ? [...ar.yCols,col] : ar.yCols.filter(c=>c!==col);
                                 const n=[...(draft.avgRanges??[])]; n[ai]={...ar,yCols:nc}; draftUpdate({avgRanges:n}); onUpdate({avgRanges:n});
                               }}/>}
-                            label={<Typography fontSize={10}>{col}</Typography>} sx={{ mr:0.3 }}
+                            label={<Typography sx={{ fontSize: 10 }}>{col}</Typography>} sx={{ mr:0.3 }}
                           />
                         ))}
                         {draft.pfEnabled && (draft.pfSeries??[]).map(pf=>(
@@ -3054,7 +2983,7 @@ function DisplayItemPanel({
                                 const nc = e.target.checked ? [...ar.yCols,pf.id] : ar.yCols.filter(c=>c!==pf.id);
                                 const n=[...(draft.avgRanges??[])]; n[ai]={...ar,yCols:nc}; draftUpdate({avgRanges:n}); onUpdate({avgRanges:n});
                               }}/>}
-                            label={<Typography fontSize={10} sx={{color:"primary.main"}}>{pf.label||`${pf.yCol}_pf`}</Typography>} sx={{ mr:0.3 }}
+                            label={<Typography sx={{ color:"primary.main", fontSize: 10 }}>{pf.label||`${pf.yCol}_pf`}</Typography>} sx={{ mr:0.3 }}
                           />
                         ))}
                       </Box>
@@ -3069,7 +2998,7 @@ function DisplayItemPanel({
                                   label={`${ar.label?ar.label+" ":""}avg ${colLabel}: ${val.toFixed(4)}`}
                                   sx={{ fontSize:10, bgcolor:color+"22", borderColor:color, border:"1px solid" }}
                                 />
-                                <Typography fontSize={10} color="text.secondary">→</Typography>
+                                <Typography color="text.secondary" sx={{ fontSize: 10 }}>→</Typography>
                                 <FormControl size="small" sx={{ minWidth:180 }}>
                                   <Select displayEmpty value={mappedField}
                                     onChange={e=>{
@@ -3119,7 +3048,7 @@ function DisplayItemPanel({
                                 }}>
                                 {writeStatus[ar.id]==="ok" ? "Written!" : writeStatus[ar.id]==="error" ? "Failed" : "Write to DB"}
                               </Button>
-                              <Typography fontSize={10} color="text.secondary">
+                              <Typography color="text.secondary" sx={{ fontSize: 10 }}>
                                 {Object.entries(ar.fieldMap??{}).filter(([,f])=>f).map(([c,f])=>{
                                   const v=arAvg.find(a=>a.col===c)?.val;
                                   return v!==undefined ? `${f}=${v.toFixed(4)}` : null;
@@ -3142,7 +3071,7 @@ function DisplayItemPanel({
           {draft.chartMode === "exp" ? (
             expLoading && expScatterSeries.every(s=>s.points.length===0) ? (
               <Box sx={{ height:80, display:"flex", alignItems:"center", justifyContent:"center", gap:1 }}>
-                <CircularProgress size={18}/><Typography fontSize={12} color="text.secondary">Loading experiments…</Typography>
+                <CircularProgress size={18}/><Typography color="text.secondary" sx={{ fontSize: 12 }}>Loading experiments…</Typography>
               </Box>
             ) : !readyExp ? (
               <Hint>[≡] Open Edit → select X and Y columns</Hint>
@@ -3187,7 +3116,7 @@ function DisplayItemPanel({
             <Hint>Path column not set for this experiment</Hint>
           ) : isLoadingFile ? (
             <Box sx={{ height:80, display:"flex", alignItems:"center", justifyContent:"center", gap:1 }}>
-              <CircularProgress size={18}/><Typography fontSize={12} color="text.secondary">Loading\u2026</Typography>
+              <CircularProgress size={18}/><Typography color="text.secondary" sx={{ fontSize: 12 }}>Loading\u2026</Typography>
             </Box>
           ) : draft.chartMode==="2d" ? (
             !ready2D ? <Hint>[\u2261] Select X and Y columns</Hint>
@@ -3207,12 +3136,12 @@ function DisplayItemPanel({
                       label={draft.yLabel?{ value:draft.yLabel, angle:-90, position:"insideLeft", fontSize:11, offset:10 }:undefined}
                     />
                     <ChartTooltip contentStyle={{ fontSize:11 }}
-                      formatter={(v:number)=>[typeof v==="number"?v.toFixed(4):v,""]}
+                      formatter={(v: any) => [typeof v==="number"?v.toFixed(4):v,""]}
                     />
                     {draft.showLegend !== false && <Legend verticalAlign="top" height={26} wrapperStyle={{ fontSize:11 }}/>}
                     {/* X range colored backgrounds — behind everything */}
                     {(draft.avgRanges??[]).map((ar)=>{
-                      const bounds=getAverageXBounds(ar,chartData2D,effectiveX);
+                      const bounds=getAverageXBounds(ar,chartData2D as unknown as Record<string, number>[],effectiveX);
                       if (!bounds) return null;
                       const rangeAvgVals=avgValues.filter(v=>v.rangeId===ar.id);
                       const rangeColor=rangeAvgVals[0]?.color??"#888";
@@ -3332,10 +3261,10 @@ function DisplayItemPanel({
                 />
               </Box>
             )
-          ) : draft.chartMode==="exp" ? (
+          ) : (draft.chartMode as ChartMode)==="exp" ? (
             expLoading && expScatterSeries.every(s=>s.points.length===0) ? (
               <Box sx={{ height:80, display:"flex", alignItems:"center", justifyContent:"center", gap:1 }}>
-                <CircularProgress size={18}/><Typography fontSize={12} color="text.secondary">Loading experiments…</Typography>
+                <CircularProgress size={18}/><Typography color="text.secondary" sx={{ fontSize: 12 }}>Loading experiments…</Typography>
               </Box>
             ) : !readyExp ? (
               <Hint>[≡] Open Edit → select X and Y columns</Hint>
@@ -3463,17 +3392,17 @@ function DistHeatmap({ pct, xMin, xMax: _xMax, xStep, xNum, yMin, yMax: _yMax, y
       <Box sx={{ display:"flex", flex:1, minHeight:0, mt:`${mt}px`, mb:`${mb}px` }}>
         {/* Y axis label (rotated) */}
         <Box sx={{ width:18, display:"flex", alignItems:"center", justifyContent:"center" }}>
-          <Typography fontSize={11} color="text.secondary"
-            sx={{ transform:"rotate(-90deg)", whiteSpace:"nowrap", transformOrigin:"center" }}>
+          <Typography color="text.secondary"
+            sx={{ transform:"rotate(-90deg)", whiteSpace:"nowrap", transformOrigin:"center", fontSize: 11 }}>
             {yLabel}
           </Typography>
         </Box>
         {/* Y axis ticks */}
         <Box sx={{ width:44, position:"relative", height:"100%" }}>
           {yTicks.map(({idx, val}) => (
-            <Typography key={idx} fontSize={9} color="text.secondary"
+            <Typography key={idx} color="text.secondary"
               sx={{ position:"absolute", right:4, top:`${((invertY ? yNum-idx : idx)/yNum)*100}%`,
-                transform:"translateY(-50%)", whiteSpace:"nowrap", textAlign:"right" }}>
+                transform:"translateY(-50%)", whiteSpace:"nowrap", textAlign:"right", fontSize: 9 }}>
               {fmtVal(val)}
             </Typography>
           ))}
@@ -3499,21 +3428,19 @@ function DistHeatmap({ pct, xMin, xMax: _xMax, xStep, xNum, yMin, yMax: _yMax, y
           {/* X axis ticks — rotated 45° to prevent overlap */}
           <Box sx={{ position:"absolute", bottom:`-${mb}px`, left:0, right:0, height:`${mb}px`, overflow:"visible" }}>
             {xTicks.map(({idx, val}) => (
-              <Typography key={idx} fontSize={9} color="text.secondary"
-                sx={{
-                  position:"absolute",
+              <Typography key={idx} color="text.secondary"
+                sx={{ position:"absolute",
                   left:`${(idx/xNum)*100}%`,
                   top:4,
                   transform:"rotate(45deg)",
                   transformOrigin:"left top",
-                  whiteSpace:"nowrap",
-                }}>
+                  whiteSpace:"nowrap",fontSize: 9 }}>
                 {fmtVal(val)}
               </Typography>
             ))}
             {/* X axis label */}
-            <Typography fontSize={11} color="text.secondary"
-              sx={{ position:"absolute", bottom:2, left:"50%", transform:"translateX(-50%)", whiteSpace:"nowrap" }}>
+            <Typography color="text.secondary"
+              sx={{ position:"absolute", bottom:2, left:"50%", transform:"translateX(-50%)", whiteSpace:"nowrap", fontSize: 11 }}>
               {xLabel}
             </Typography>
           </Box>
@@ -3526,8 +3453,8 @@ function DistHeatmap({ pct, xMin, xMax: _xMax, xStep, xNum, yMin, yMax: _yMax, y
         {/* Colorbar labels */}
         <Box sx={{ width:52, position:"relative", height:"100%", pl:0.5 }}>
           {[0,0.25,0.5,0.75,1].map(t => (
-            <Typography key={t} fontSize={9} color="text.secondary"
-              sx={{ position:"absolute", top:`${t*100}%`, transform:"translateY(-50%)", whiteSpace:"nowrap" }}>
+            <Typography key={t} color="text.secondary"
+              sx={{ position:"absolute", top:`${t*100}%`, transform:"translateY(-50%)", whiteSpace:"nowrap", fontSize: 9 }}>
               {(cMin + (cMax - cMin)*(1-t)).toFixed(2)}%
             </Typography>
           ))}
@@ -3549,8 +3476,8 @@ function SeriesStyleRow({ col, index, item, seriesType, chartMode, availHeaders,
   const s = getSeriesStyle(item.seriesStyles, col, index);
   const [localCmMin, setLocalCmMin] = useState(s.colormapMin);
   const [localCmMax, setLocalCmMax] = useState(s.colormapMax);
-  useEffect(()=>setLocalCmMin(s.colormapMin), [s.colormapMin]);
-  useEffect(()=>setLocalCmMax(s.colormapMax), [s.colormapMax]);
+  useEffect(()=>setLocalCmMin(s.colormapMin), [s.colormapMin]); // eslint-disable-line react-hooks/set-state-in-effect -- intentional: resync local draft from prop
+  useEffect(()=>setLocalCmMax(s.colormapMax), [s.colormapMax]); // eslint-disable-line react-hooks/set-state-in-effect -- intentional: resync local draft from prop
 
   // 2D colormap only valid for scatter
   const canColormap = chartMode==="3d" || seriesType==="scatter";
@@ -3559,20 +3486,20 @@ function SeriesStyleRow({ col, index, item, seriesType, chartMode, availHeaders,
     <Box sx={{ mb:0.8, pl:0.5, borderLeft:"3px solid", borderColor:s.useColormap?"transparent":s.color }}>
       {/* Row 1 */}
       <Box sx={{ display:"flex", alignItems:"center", gap:1, flexWrap:"wrap" }}>
-        <Typography fontSize={11} fontWeight="bold" sx={{ minWidth:80, flexShrink:0 }}>{col}</Typography>
+        <Typography sx={{ minWidth:80, flexShrink:0, fontSize: 11, fontWeight: "bold" }}>{col}</Typography>
 
         {/* Colormap toggle: 2D only when scatter */}
         {canColormap && (
           <FormControlLabel
             control={<Checkbox size="small" sx={{ py:0.1 }} checked={s.useColormap}
               onChange={e=>onStyleChange({useColormap:e.target.checked})}/>}
-            label={<Typography fontSize={10}>Colormap</Typography>} sx={{ mr:0 }}
+            label={<Typography sx={{ fontSize: 10 }}>Colormap</Typography>} sx={{ mr:0 }}
           />
         )}
 
         {!s.useColormap && (
           <Box sx={{ display:"flex", alignItems:"center", gap:0.3, flexShrink:0 }}>
-            <Typography fontSize={10} color="text.secondary">Color</Typography>
+            <Typography color="text.secondary" sx={{ fontSize: 10 }}>Color</Typography>
             <ColorInput value={s.color} onChange={c=>onStyleChange({color:c})}/>
           </Box>
         )}
@@ -3591,7 +3518,7 @@ function SeriesStyleRow({ col, index, item, seriesType, chartMode, availHeaders,
         {chartMode==="2d"&&seriesType==="line"&&(
           <>
             <Box sx={{ display:"flex", alignItems:"center", gap:0.3, flexShrink:0 }}>
-              <Typography fontSize={10} color="text.secondary">Width</Typography>
+              <Typography color="text.secondary" sx={{ fontSize: 10 }}>Width</Typography>
               <Select size="small" value={s.strokeWidth}
                 onChange={e=>onStyleChange({strokeWidth:Number(e.target.value)})}
                 sx={{ fontSize:11, minWidth:62, height:26 }}>
@@ -3599,7 +3526,7 @@ function SeriesStyleRow({ col, index, item, seriesType, chartMode, availHeaders,
               </Select>
             </Box>
             <Box sx={{ display:"flex", alignItems:"center", gap:0.3, flexShrink:0 }}>
-              <Typography fontSize={10} color="text.secondary">Dash</Typography>
+              <Typography color="text.secondary" sx={{ fontSize: 10 }}>Dash</Typography>
               {DASH_OPTIONS.map(opt=>(
                 <Button key={opt.value} size="small"
                   variant={s.dashArray===opt.value?"contained":"outlined"}
@@ -3613,7 +3540,7 @@ function SeriesStyleRow({ col, index, item, seriesType, chartMode, availHeaders,
         {chartMode==="2d"&&seriesType==="scatter"&&(
           <>
             <Box sx={{ display:"flex", alignItems:"center", gap:0.3, flexShrink:0 }}>
-              <Typography fontSize={10} color="text.secondary">Shape</Typography>
+              <Typography color="text.secondary" sx={{ fontSize: 10 }}>Shape</Typography>
               {MARKER_SHAPES_2D.map(m=>(
                 <Button key={m.value} size="small"
                   variant={s.markerShape2d===m.value?"contained":"outlined"}
@@ -3622,7 +3549,7 @@ function SeriesStyleRow({ col, index, item, seriesType, chartMode, availHeaders,
               ))}
             </Box>
             <Box sx={{ display:"flex", alignItems:"center", gap:0.3, flexShrink:0 }}>
-              <Typography fontSize={10} color="text.secondary">Size</Typography>
+              <Typography color="text.secondary" sx={{ fontSize: 10 }}>Size</Typography>
               <NumInput type="number" value={String(s.markerSize)} width={42} min={0.1} max={100} step={0.1}
                 onChange={v=>{const n=parseNum(v);if(n!==undefined)onStyleChange({markerSize:Math.max(0.1,Math.min(100,n))});}}/>
             </Box>
@@ -3632,7 +3559,7 @@ function SeriesStyleRow({ col, index, item, seriesType, chartMode, availHeaders,
         {chartMode==="3d"&&(
           <>
             <Box sx={{ display:"flex", alignItems:"center", gap:0.3, flexShrink:0 }}>
-              <Typography fontSize={10} color="text.secondary">Shape</Typography>
+              <Typography color="text.secondary" sx={{ fontSize: 10 }}>Shape</Typography>
               {MARKER_SHAPES_3D.map(m=>(
                 <Button key={m.value} size="small"
                   variant={s.markerShape3d===m.value?"contained":"outlined"}
@@ -3641,7 +3568,7 @@ function SeriesStyleRow({ col, index, item, seriesType, chartMode, availHeaders,
               ))}
             </Box>
             <Box sx={{ display:"flex", alignItems:"center", gap:0.3, flexShrink:0 }}>
-              <Typography fontSize={10} color="text.secondary">Size</Typography>
+              <Typography color="text.secondary" sx={{ fontSize: 10 }}>Size</Typography>
               <NumInput type="number" value={String(s.markerSize)} width={42} min={0.1} max={100} step={0.1}
                 onChange={v=>{const n=parseNum(v);if(n!==undefined)onStyleChange({markerSize:Math.max(0.1,Math.min(100,n))});}}/>
             </Box>
@@ -3670,13 +3597,13 @@ function SeriesStyleRow({ col, index, item, seriesType, chartMode, availHeaders,
             </Select>
           </FormControl>
           <Box sx={{ display:"flex", alignItems:"center", gap:0.4 }}>
-            <Typography fontSize={10} color="text.secondary">Range</Typography>
+            <Typography color="text.secondary" sx={{ fontSize: 10 }}>Range</Typography>
             <TextField size="small" value={localCmMin} placeholder="auto"
               onChange={e=>setLocalCmMin(e.target.value)}
               onBlur={()=>onStyleChange({colormapMin:localCmMin})}
               onKeyDown={e=>{if(e.key==="Enter"){onStyleChange({colormapMin:localCmMin});(e.target as HTMLInputElement).blur();}}}
               slotProps={{ htmlInput: { style:{fontSize:11,width:60,textAlign:"right"} } }} sx={{ width:82 }}/>
-            <Typography fontSize={10}>~</Typography>
+            <Typography sx={{ fontSize: 10 }}>~</Typography>
             <TextField size="small" value={localCmMax} placeholder="auto"
               onChange={e=>setLocalCmMax(e.target.value)}
               onBlur={()=>onStyleChange({colormapMax:localCmMax})}

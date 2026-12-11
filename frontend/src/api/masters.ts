@@ -45,6 +45,14 @@ export const subTrajectoriesApi   = crud("sub-trajectories");
 export const trajectorySetsApi    = crud("trajectory-sets");
 export const masterProjectsApi    = crud("projects");
 
+// --- Project-scoped master CRUD (same resources, but stored in a project's own DB) ---
+export const projectCrud = (projectId: string, prefix: string) => ({
+  list: () => api.get<any[]>(`/api/projects/${projectId}/masters/${prefix}`),
+  create: (data: any) => api.post<any>(`/api/projects/${projectId}/masters/${prefix}`, data),
+  update: (id: string, data: any) => api.put<any>(`/api/projects/${projectId}/masters/${prefix}/${id}`, data),
+  remove: (id: string) => api.delete(`/api/projects/${projectId}/masters/${prefix}/${id}`),
+});
+
 // --- Detail endpoints (resolved FK chains) ---
 export const galvanoSystemDetail  = (id: string) => api.get<any>(`/api/masters/galvano-systems/${id}/detail`);
 export const laserDeviceDetail    = (id: string) => api.get<any>(`/api/masters/laser-devices/${id}/detail`);
@@ -73,6 +81,7 @@ export interface TrajectoryTypeDef {
   type_name: string;
   param_table: string;
   parent: "main" | "sub" | string;
+  pk_col: string;
 }
 export const trajectoryTypeDefsApi = {
   list: () => api.get<TrajectoryTypeDef[]>("/api/masters/trajectory-type-defs"),
@@ -81,3 +90,4 @@ export const trajectoryTypeDefsApi = {
 
 // --- Dynamic parameter table CRUD factory ---
 export const dynParamsApi = (slug: string) => crud(`dyn-params/${slug}`);
+export const projectDynParamsApi = (projectId: string, slug: string) => projectCrud(projectId, `dyn-params/${slug}`);

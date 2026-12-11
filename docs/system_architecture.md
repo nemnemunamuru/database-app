@@ -141,3 +141,66 @@ flowchart TD
 [エクスポート] ─── JSON / CSV ZIP / SQLite DB
 [インポート]   ─── JSON / CSV / SQLite DB (上書き or マージ)
 ```
+
+---
+
+## 7. OCT 計測データ受信フロー（上位 → サーバー）
+
+PF1.5・2.0検証機（レーザー加工・計測装置）が `oct_send.py`（OCT PC）経由で計測 CSV パスをサーバーへ PUSH し、待受中の実験の `Result` レコードへ書き込む構成。**CSV の実体はHTTPで転送されない**（パス文字列のみを送信するため、OCT PC とサーバーが共有可能なネットワークフォルダ上にCSVを置く必要がある）。
+
+```mermaid
+flowchart TD
+    classDef equip fill:#fff3e0,stroke:#bf360c,stroke-width:2px,color:#bf360c;
+    classDef compute fill:#263238,stroke:#000000,stroke-width:2px,color:#ffffff;
+    classDef storage fill:#e1f5fe,stroke:#01579b,stroke-width:2px,color:#01579b;
+    classDef browser fill:#e8f5e9,stroke:#2e7d32,stroke-width:1.5px;
+
+    subgraph EQUIP["⚙️ 設備（ライン側）"]
+        direction LR
+        PF{{"⚠️ PF1.5・2.0検証機<br/>レーザー加工装置"}}:::equip
+        OCTPC["🖥️ OCT PC<br/>oct_send.py"]:::equip
+        PF -- "①起動" --> OCTPC
+    end
+
+    subgraph STORE["🗄️ データストレージ（ファイル / DB）"]
+        direction LR
+        CSV[("計測ログCSV<br/>E:/Logs/OCT")]:::storage
+        SHARE[("共有データフォルダ<br/>data/配下")]:::storage
+        RDB[("Result テーブル<br/>main・project DB")]:::storage
+    end
+
+    subgraph COMPUTE["💻 サーバー・クライアント"]
+        direction LR
+        FE(["ブラウザ<br/>OCT待受画面"]):::browser
+        API[["FastAPIサーバー<br/>routers/oct.py"]]:::compute
+    end
+
+    OCTPC -- "②読込み" --> CSV
+    OCTPC -- "③コピー" --> SHARE
+    FE -- "④activate" --> API
+    OCTPC -- "⑤push" --> API
+    API -- "⑥書込み" --> RDB
+    API -- "⑦status" --> FE
+    OCTPC -- "⑧判定CSV書戻し" --> PF
+```
+
+凡例: オレンジ＝現場設備（ハードウェア）／青（円筒）＝ファイル・データベース等のストレージ／黒＝サーバー処理／緑＝ブラウザ。データベースを含むストレージ系をひとつの枠にまとめ、設備・計算機と明確に分離しています。
+
+**ステップ詳細（受け渡し方式）**
+
+| # | 送信元 → 送信先 | 方式 | 内容 |
+|---|----------------|------|------|
+| ① | PF1.5・2.0検証機 → OCT PC | プロセス起動（CLI引数） | `send.py` 互換の起動引数 `RecipeName / ProcPos / ProcType(0=表面,1=深さ) / timeStamp` を渡して `oct_send.py` を起動 |
+| ② | OCT PC（内部） | ローカルファイル読込み | `measure_log_dir`（既定 `E:/Logs/OCT`）から `SurfaceLog_{timeStamp}_{ProcPos}_{ProcType}.csv` 等を命名規則で特定して読込み（文字コード自動判定: utf-8-sig/utf-8/shift_jis/cp932） |
+| ③ | ブラウザ → サーバー | HTTP POST `/api/oct/activate/{experiment_id}` | 対象実験をOCT待受状態にセット（サーバーはメモリ上に `experiment_id` を保持するのみ） |
+| ④ | OCT PC（内部） | ファイルコピー | 読込んだCSVを `measure_copy_dir` へコピー。サーバーの `_normalize_data_path` がパス中の `data` ディレクトリ以降を相対パスとして使うため、**コピー先はサーバーと共有できる `data/` 配下**である必要がある |
+| ⑤ | OCT PC → サーバー | HTTP POST `/api/oct/push`（JSON） | `{"oct_surface_csv_path" \| "oct_depth_csv_path": "<絶対パス>", "oct_result_csv_path": "<絶対パス>"(深さ時のみ), "result_id_mode": "keep"\|"new"}` を送信。実ファイルは送らずパス文字列のみ |
+| ⑥ | サーバー（内部） | DB書込み | 待受中の `experiment_id` に紐づく `Result` レコード（`project_id` 指定時はプロジェクト別 SQLite へ直接書込み）へ該当カラムを `UPDATE`。`result_id_mode=new` なら新しい `result_id` を発番してリンクし直す |
+| ⑦ | サーバー → ブラウザ | HTTP GET `/api/oct/status`（1秒間隔ポーリング） | `{"active_experiment_id", "received", "received_paths"}` を返す。`received:true` を検知したらブラウザは自動で `/api/oct/activate` を `DELETE` して待受解除 |
+| ⑧ | OCT PC → PF1.5・2.0検証機 | 判定結果CSV書戻し | 送信成功時 `ResultByPython_{timeStamp}_{ProcPos}_{ProcType}.csv` に `Address=W5003, Data=2(OK)` を出力（キャンセル時は `1`=NG）。検証機側はこのファイルを読んでシーケンスを継続する |
+
+**ポイント**
+- HTTPでやり取りされるのはCSVの**パス文字列のみ**。実ファイルは共有フォルダ経由で受け渡す（ネットワーク越しのファイル転送ではなく、両者が参照できる場所にファイルを置く方式）。
+- `ProcType` によって書き込み先カラムが変わる（`0`=表面→`oct_surface_csv_path`、`1`=深さ→`oct_depth_csv_path` + `oct_result_csv_path`）。
+- `result_id_mode` で「同じResultに上書き」か「新しいResultレコードを都度発番」かを表面/深さそれぞれ個別に選べる。
+- サーバーはOCT待受状態を**メモリ内変数**（`_state`）で保持するのみで、永続化や多重待受（同時に複数実験を待つこと）はできない。

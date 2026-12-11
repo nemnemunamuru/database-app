@@ -149,11 +149,13 @@ class ResultIn(BaseModel):
     spatter_flag: Optional[bool] = None
     spatter_severity: Optional[float] = None
     gap_opening_flag: Optional[bool] = None
+    gap_opening_mm: Optional[float] = None
     crack_flag: Optional[bool] = None
     crack_severity: Optional[float] = None
     glass_contamination: Optional[bool] = None
     surface_contamination: Optional[bool] = None
     penetration_flag: Optional[bool] = None
+    dissimilar_material_flag: Optional[bool] = None
     remarks: Optional[str] = None
 
 class ResultOut(ResultIn):

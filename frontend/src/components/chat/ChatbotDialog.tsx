@@ -28,10 +28,6 @@ const dot = keyframes`
   0%,80%,100% { transform: scale(0); opacity: 0; }
   40%         { transform: scale(1); opacity: 1; }
 `;
-const scanline = keyframes`
-  0%   { backgroundPosition: "0 0"; }
-  100% { backgroundPosition: "0 100%"; }
-`;
 
 function TypingDots() {
   return (
@@ -94,13 +90,13 @@ export default function ChatbotDialog({ open, onClose, size = "medium" }: Props)
     api.get<{ databases: DbOption[]; default: string }>("/api/chat/databases")
       .then(r => {
         setDatabases(r.data.databases);
-        if (!selectedDb && r.data.default) setSelectedDb(r.data.default);
+        if (r.data.default) setSelectedDb(current => current || r.data.default);
       })
       .catch(() => {});
     api.get<{ models: ModelOption[]; default: string }>("/api/chat/models")
       .then(r => {
         setModels(r.data.models);
-        if (!selectedModel && r.data.default) setSelectedModel(r.data.default);
+        if (r.data.default) setSelectedModel(current => current || r.data.default);
       })
       .catch(() => {});
   }, [open]);
@@ -115,7 +111,7 @@ export default function ChatbotDialog({ open, onClose, size = "medium" }: Props)
     setInput("");
     // Capture history before adding the new user message
     const historySnapshot = messages.slice(-(MAX_HISTORY - 1));
-    setMessages(prev => [...prev, { role: "user", text: q }].slice(-MAX_HISTORY));
+    setMessages(prev => [...prev, { role: "user", text: q } satisfies Message].slice(-MAX_HISTORY));
     setLoading(true);
     try {
       const res = await api.post<{
@@ -134,12 +130,12 @@ export default function ChatbotDialog({ open, onClose, size = "medium" }: Props)
         text: res.data.message,
         experimentCount: res.data.experiment_count,
         experimentIds: res.data.experiment_ids,
-      }].slice(-MAX_HISTORY));
+      } satisfies Message].slice(-MAX_HISTORY));
     } catch {
       setMessages(prev => [...prev, {
         role: "assistant",
         text: "An error occurred. Please try again.",
-      }].slice(-MAX_HISTORY));
+      } satisfies Message].slice(-MAX_HISTORY));
     } finally {
       setLoading(false);
     }
@@ -227,12 +223,14 @@ export default function ChatbotDialog({ open, onClose, size = "medium" }: Props)
               bgcolor: "rgba(0,212,255,0.04)",
             }}
             MenuProps={{
-              PaperProps: {
-                sx: {
-                  bgcolor: BG2, border: `1px solid ${BORDER}`,
-                  "& .MuiMenuItem-root": { fontSize: 12, fontFamily: "monospace", color: TEXT },
-                  "& .MuiMenuItem-root:hover": { bgcolor: CYAN_DIM, color: CYAN },
-                  "& .MuiListSubheader-root": { bgcolor: BG, color: TEXT_DIM, fontSize: 10, letterSpacing: 2, lineHeight: "26px" },
+              slotProps: {
+                paper: {
+                  sx: {
+                    bgcolor: BG2, border: `1px solid ${BORDER}`,
+                    "& .MuiMenuItem-root": { fontSize: 12, fontFamily: "monospace", color: TEXT },
+                    "& .MuiMenuItem-root:hover": { bgcolor: CYAN_DIM, color: CYAN },
+                    "& .MuiListSubheader-root": { bgcolor: BG, color: TEXT_DIM, fontSize: 10, letterSpacing: 2, lineHeight: "26px" },
+                  },
                 },
               },
             }}
@@ -278,11 +276,13 @@ export default function ChatbotDialog({ open, onClose, size = "medium" }: Props)
               bgcolor: "rgba(0,212,255,0.04)",
             }}
             MenuProps={{
-              PaperProps: {
-                sx: {
-                  bgcolor: BG2, border: `1px solid ${BORDER}`,
-                  "& .MuiMenuItem-root": { fontSize: 12, fontFamily: "monospace", color: TEXT },
-                  "& .MuiMenuItem-root:hover": { bgcolor: CYAN_DIM, color: CYAN },
+              slotProps: {
+                paper: {
+                  sx: {
+                    bgcolor: BG2, border: `1px solid ${BORDER}`,
+                    "& .MuiMenuItem-root": { fontSize: 12, fontFamily: "monospace", color: TEXT },
+                    "& .MuiMenuItem-root:hover": { bgcolor: CYAN_DIM, color: CYAN },
+                  },
                 },
               },
             }}

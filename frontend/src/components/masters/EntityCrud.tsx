@@ -8,7 +8,7 @@ import {
 import apiClient from "../../api/client";
 import { columnDefsTableApi } from "../../api/masters";
 import { IdPickerDialog } from "../common/IdPickerDialog";
-import { FK_CONFIG } from "../common/IdSelectField";
+import { FK_CONFIG } from "../common/fkConfig";
 import { useUndo } from "../../context/UndoContext";
 import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
@@ -187,7 +187,7 @@ interface Props {
 
 // ── Side panel ────────────────────────────────────────────────────────────────
 function SidePanel({
-  title, item, treeNodes, loading, onClose, onEdit, onDelete, candidatesMap,
+  title, treeNodes, loading, onClose, onEdit, onDelete, candidatesMap,
 }: { title: string; item: any; treeNodes: TItem[] | null; loading: boolean; onClose: () => void; onEdit?: () => void; onDelete?: () => void; candidatesMap: Record<string, Candidate[]> }) {
   return (
     <Paper
@@ -198,7 +198,7 @@ function SidePanel({
       }}
     >
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 0.5 }}>
-        <Typography variant="caption" fontWeight="bold" color="primary">{title}</Typography>
+        <Typography variant="caption" color="primary" sx={{ fontWeight: "bold" }}>{title}</Typography>
         <Box sx={{ display: "flex", gap: 0.5 }}>
           {onEdit && (
             <Tooltip title="Edit">
@@ -223,7 +223,7 @@ function SidePanel({
               <TreeBlock items={[sec]} depth={0} candidatesMap={candidatesMap} />
             </Fragment>
           ))
-          : <Typography variant="body2" color="text.secondary" fontSize={11}>—</Typography>
+          : <Typography variant="body2" color="text.secondary" sx={{ fontSize: 11 }}>—</Typography>
       }
     </Paper>
   );
@@ -355,8 +355,10 @@ export function EntityCrud({ title, fields, pkField, api, buildTree, onReorder, 
     }
   }, [api]);
 
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: fetch list data on mount / when `load` identity changes
   useEffect(() => { load(); }, [load]);
   // Initial colDefs load (also runs on candidatesTables change)
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: fetch column defs on mount / when deps change
   useEffect(() => { loadColDefs(); }, [loadColDefs]);
 
   // Lazily load FK option lists when the dialog opens
@@ -591,8 +593,8 @@ export function EntityCrud({ title, fields, pkField, api, buildTree, onReorder, 
   return (
     <Box>
       {/* ── Header ── */}
-      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }} mb={1}>
-        {title ? <Typography variant="subtitle1" fontWeight="bold">{title}</Typography> : <Box />}
+      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 1 }}>
+        {title ? <Typography variant="subtitle1" sx={{ fontWeight: "bold" }}>{title}</Typography> : <Box />}
         <Box sx={{ display: "flex", gap: 1 }}>
           {checkedIds.size > 0 && (
             <Button size="small" variant="outlined" color="error" onClick={handleDeleteSelected}>
@@ -652,7 +654,7 @@ export function EntityCrud({ title, fields, pkField, api, buildTree, onReorder, 
                         key={rowKey}
                         hover
                         selected={isSel}
-                        onClick={buildTree ? (e) => handleRowClick(item) : undefined}
+                        onClick={buildTree ? () => handleRowClick(item) : undefined}
                         sx={{ cursor: buildTree ? "pointer" : undefined, "& td": { paddingTop: "0 !important", paddingBottom: "0 !important" } }}
                       >
                         <TableCell padding="checkbox" sx={{ width: 36 }} onClick={e => e.stopPropagation()}>
@@ -862,7 +864,7 @@ export function EntityCrud({ title, fields, pkField, api, buildTree, onReorder, 
                       </Button>
                     </Box>
 
-                    <Box sx={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 1, alignItems: "center", mt: 1, p: 1, borderRadius: 1, bgcolor: "#fff9c4" }}>
+                    <Box sx={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 1, alignItems: "center", mt: 1, p: 1, borderRadius: 1, bgcolor: "#fff9c4", color: "#000" }}>
                       <TextField
                         size="small"
                         label="Number"
@@ -1169,7 +1171,7 @@ export function EntityCrud({ title, fields, pkField, api, buildTree, onReorder, 
                     type={isDatetime ? "datetime-local" : "date"}
                     value={inputVal}
                     disabled={isDisabled}
-                    InputLabelProps={{ shrink: true }}
+                    slotProps={{ inputLabel: { shrink: true } }}
                     onChange={(e) => {
                       const v = e.target.value;
                       if (!v) { setForm(prev => ({ ...prev, [f.key]: null })); return; }
@@ -1195,15 +1197,17 @@ export function EntityCrud({ title, fields, pkField, api, buildTree, onReorder, 
                   value={isDisabled ? (defaultValue ?? "") : (form[f.key] ?? "")}
                   disabled={isDisabled}
                   onChange={handleChange(f.key, f.type)}
-                  InputProps={adornment ? {
-                    endAdornment: (
-                      <InputAdornment position="end">
-                        <Typography variant="body2" sx={{ color: "text.disabled", userSelect: "none" }}>
-                          {adornment}
-                        </Typography>
-                      </InputAdornment>
-                    ),
-                  } : undefined}
+                  slotProps={{
+                    input: adornment ? {
+                      endAdornment: (
+                        <InputAdornment position="end">
+                          <Typography variant="body2" sx={{ color: "text.disabled", userSelect: "none" }}>
+                            {adornment}
+                          </Typography>
+                        </InputAdornment>
+                      ),
+                    } : undefined,
+                  }}
                 />
               );
             })}

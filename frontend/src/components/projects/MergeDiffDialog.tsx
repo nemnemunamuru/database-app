@@ -69,14 +69,14 @@ export default function MergeDiffDialog({
         </Box>
 
         {conflicts.length === 0 ? (
-          <Typography color="text.secondary" fontSize={14}>
+          <Typography color="text.secondary" sx={{ fontSize: 14 }}>
             No conflicts. Only new records will be inserted.
           </Typography>
         ) : (
           <>
             <Box sx={{ display: "flex", alignItems: "center", mb: 1, gap: 1 }}>
               <WarningAmberIcon color="warning" fontSize="small" />
-              <Typography fontSize={13} fontWeight={600}>
+              <Typography sx={{ fontSize: 13, fontWeight: 600 }}>
                 Conflicting experiments — checked rows will overwrite the main DB
               </Typography>
             </Box>
@@ -90,7 +90,7 @@ export default function MergeDiffDialog({
                     onChange={toggleAll}
                   />
                 }
-                label={<Typography fontSize={12}>Select all</Typography>}
+                label={<Typography sx={{ fontSize: 12 }}>Select all</Typography>}
               />
             </Box>
 
@@ -115,7 +115,7 @@ export default function MergeDiffDialog({
                       checked={overwrite.has(conflict.experiment_id)}
                       onChange={() => toggle(conflict.experiment_id)}
                     />
-                    <Typography fontSize={12} fontFamily="monospace" sx={{ flexGrow: 1 }}>
+                    <Typography sx={{ flexGrow: 1, fontSize: 12, fontFamily: "monospace" }}>
                       {conflict.experiment_id}
                     </Typography>
                     <Chip
@@ -130,7 +130,7 @@ export default function MergeDiffDialog({
                   <TableContainer>
                     <Table size="small">
                       <TableHead>
-                        <TableRow sx={{ bgcolor: "grey.50" }}>
+                        <TableRow sx={{ bgcolor: "action.hover" }}>
                           <TableCell sx={{ fontSize: 11, fontWeight: 700, width: 160 }}>Column</TableCell>
                           <TableCell sx={{ fontSize: 11, fontWeight: 700, color: "text.secondary" }}>Main DB (current)</TableCell>
                           <TableCell sx={{ fontSize: 11, fontWeight: 700, color: "primary.main" }}>Project (new)</TableCell>
@@ -158,7 +158,7 @@ export default function MergeDiffDialog({
         )}
 
         <Divider sx={{ my: 2 }} />
-        <Typography fontSize={12} color="text.secondary">
+        <Typography color="text.secondary" sx={{ fontSize: 12 }}>
           Unchecked conflicts will be skipped (main DB unchanged). All new records will be inserted.
         </Typography>
       </DialogContent>

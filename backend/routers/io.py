@@ -352,6 +352,25 @@ _DATA_DIR = os.path.abspath(
     or os.path.join(os.path.dirname(__file__), "..", "..", "data")
 )
 
+@router.get("/data-files")
+def list_data_files():
+    """List every file under the data/ directory (recursively), for the csv-path picker fields
+    (trajectory_csv_path, oct_surface/depth/result_csv_path). Returned paths are relative to
+    data/ with forward slashes — callers prefix with "data/" to build the stored column value."""
+    results: list[dict] = []
+    for root, _dirs, filenames in os.walk(_DATA_DIR):
+        for fname in filenames:
+            abs_path = os.path.join(root, fname)
+            rel_path = os.path.relpath(abs_path, _DATA_DIR).replace(os.sep, "/")
+            try:
+                stat = os.stat(abs_path)
+                results.append({"path": rel_path, "size": stat.st_size, "modified": stat.st_mtime})
+            except OSError:
+                continue
+    results.sort(key=lambda r: r["modified"], reverse=True)
+    return results
+
+
 @router.get("/log-file/{filename:path}")
 def read_log_file(filename: str, ds: int = 10):
     """

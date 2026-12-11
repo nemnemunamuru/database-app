@@ -6,7 +6,7 @@ import {
   FormControl, FormControlLabel, FormGroup, FormLabel, Radio, RadioGroup,
   IconButton, List, ListItemButton, ListItemText,
   Paper, Snackbar, Tab, Tabs, Table, TableBody, TableCell, TableContainer,
-  TableHead, TableRow, TextField, Tooltip, Typography,
+  TableHead, TableRow, TextField, Tooltip, Typography, Switch,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
@@ -18,6 +18,7 @@ import MergeIcon from "@mui/icons-material/CallMerge";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import DescriptionIcon from "@mui/icons-material/Description";
 import DownloadIcon from "@mui/icons-material/Download";
+import FolderZipIcon from "@mui/icons-material/FolderZip";
 import FolderOpenIcon from "@mui/icons-material/FolderOpen";
 import TableViewIcon from "@mui/icons-material/TableView";
 import TuneIcon from "@mui/icons-material/Tune";
@@ -28,6 +29,8 @@ import { projectsApi } from "../api/projects";
 import { fetchExperiments, fetchExperimentProjects } from "../api/experiments";
 import type { Experiment, ExperimentDetail } from "../api/experiments";
 import AnalysisTab from "../components/experiments/AnalysisTab";
+import ProjectMastersTab from "../components/projects/ProjectMastersTab";
+import ExperimentQuickTable from "../components/projects/ExperimentQuickTable";
 import { settingsApi } from "../api/settings";
 import CsvExportDialog, { type CsvPreset } from "../components/common/CsvExportDialog";
 import ExpDeepEditDialog from "../components/projects/ExpDeepEditDialog";
@@ -66,6 +69,7 @@ function LoadByNameDialog({ open, onClose, onSelect }: {
   const [selectedName, setSelectedName] = useState<string | null>(null);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: reset selection when dialog opens/closes
     if (!open) { setSelectedName(null); return; }
     setLoading(true);
     fetchExperiments({ limit: 2000 })
@@ -170,6 +174,7 @@ function FromExperimentDialog({ open, onClose, onCreate, hiddenProjectIds }: {
   const [creating, setCreating]   = useState<string | null>(null); // project_id being created
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: reset creating-state when dialog opens/closes
     if (!open) { setCreating(null); return; }
     setLoading(true);
     fetchExperimentProjects()
@@ -240,6 +245,7 @@ function LoadByProjectDialog({ open, onClose, onSelectAll, hiddenProjectIds }: {
   const [checked, setChecked] = useState<Set<string>>(new Set());
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: reset selection when dialog opens/closes
     if (!open) { setSelectedProj(null); setExps([]); setChecked(new Set()); return; }
     setLoading(true);
     fetchExperimentProjects().then(r => setProjects(r.data)).finally(() => setLoading(false));
@@ -366,19 +372,6 @@ function LoadByProjectDialog({ open, onClose, onSelectAll, hiddenProjectIds }: {
   );
 }
 
-// ── Field definitions shared between add/edit forms ───────────────────────────
-const EXP_FIELDS = [
-  "galvano_system_id",
-  "welding_condition_id",
-  "experiment_material_id",
-  "shielding_condition_id",
-  "result_id",
-  "observation_id",
-  "file_id",
-] as const;
-
-type ExpField = (typeof EXP_FIELDS)[number];
-
 const EMPTY_EXP: Partial<ProjectExperiment> = {
   galvano_system_id: null,
   welding_condition_id: null,
@@ -416,6 +409,7 @@ function CopySourceDialog({ open, currentProjectId, hiddenProjectIds, onClose, o
   const [projExpsLoading, setProjExpsLoading] = useState(false);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: reset state when dialog opens/closes or project changes
     if (!open) { setSearch(""); setSrcProjectId(null); return; }
     setMainLoading(true);
     fetchExperiments({ limit: 500 })
@@ -428,6 +422,7 @@ function CopySourceDialog({ open, currentProjectId, hiddenProjectIds, onClose, o
   }, [open, currentProjectId]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: clear previous project's experiments when source project changes
     if (!srcProjectId) { setProjExps([]); return; }
     setProjExpsLoading(true);
     projectsApi.listExperiments(srcProjectId)
@@ -595,11 +590,12 @@ function ReportSettingsDialog({ open, projectId, onClose }: ReportSettingsDialog
   const [reportColumns, setReportColumns] = useState<string[]>([]);
   const [reportColumnOpen, setReportColumnOpen] = useState(false);
   const fieldKey = (section: string, field: string) => `${section} / ${field}`;
-  const opticalDefaultSections = new Set(["Galvano System", "Ftheta", "Optics"]);
-  const experimentDefaultSections = new Set(["Welding Condition", "Trajectory", "Shielding Condition", "Experiment Material", "Result", "Observation"]);
+  const opticalDefaultSections = useMemo(() => new Set(["Galvano System", "Ftheta", "Optics"]), []);
+  const experimentDefaultSections = useMemo(() => new Set(["Welding Condition", "Trajectory", "Shielding Condition", "Experiment Material", "Result", "Observation"]), []);
 
   useEffect(() => {
     if (!open || !projectId) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: load report config fresh each time dialog opens
     setLoading(true);
     Promise.all([
       projectsApi.reportFields(projectId),
@@ -627,25 +623,7 @@ function ReportSettingsDialog({ open, projectId, onClose }: ReportSettingsDialog
       const saved = selectionRes.data.value ? JSON.parse(selectionRes.data.value) : columnsRes.data.columns;
       setReportColumns(columnsRes.data.columns.filter(column => saved.includes(column)));
     }).finally(() => setLoading(false));
-  }, [open, projectId]);
-
-  const toggleField = (key: string) => {
-    setHidden(prev => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key); else next.add(key);
-      return next;
-    });
-  };
-
-  const toggleSection = (fields: string[]) => {
-    const allHidden = fields.every(f => hidden.has(f));
-    setHidden(prev => {
-      const next = new Set(prev);
-      if (allHidden) fields.forEach(f => next.delete(f));
-      else fields.forEach(f => next.add(f));
-      return next;
-    });
-  };
+  }, [open, projectId, opticalDefaultSections, experimentDefaultSections]);
 
   const handleSave = async () => {
     setSaving(true);
@@ -737,7 +715,7 @@ function ReportSettingsDialog({ open, projectId, onClose }: ReportSettingsDialog
               });
               return (
                 <Box key={group.title} sx={{ borderBottom: 1, borderColor: "divider" }}>
-                  <Box sx={{ px: 3, pt: 1.25, pb: 0.5, bgcolor: "grey.50", display: "flex", alignItems: "center", gap: 1 }}>
+                  <Box sx={{ px: 3, pt: 1.25, pb: 0.5, bgcolor: "action.hover", display: "flex", alignItems: "center", gap: 1 }}>
                     <FormControlLabel
                       control={<Checkbox checked={allChecked} indeterminate={!allChecked && someChecked} onChange={toggleAll} size="small" />}
                       label={<Typography sx={{ fontWeight: 700, fontSize: 14 }}>{group.title}</Typography>}
@@ -822,12 +800,12 @@ function ReportSettingsDialog({ open, projectId, onClose }: ReportSettingsDialog
           const { data } = await settingsApi.get("csv_export_common_presets");
           try { return data.value ? JSON.parse(data.value) : []; } catch { return []; }
         }}
-        saveCommonPresets={async (presets) => settingsApi.set("csv_export_common_presets", JSON.stringify(presets))}
+        saveCommonPresets={async (presets) => { await settingsApi.set("csv_export_common_presets", JSON.stringify(presets)); }}
         loadProjectPresets={async () => {
           const { data } = await projectsApi.getSetting(projectId, "csv_export_project_presets");
           try { return data.value ? JSON.parse(data.value) : []; } catch { return []; }
         }}
-        saveProjectPresets={async (presets) => projectsApi.setSetting(projectId, "csv_export_project_presets", JSON.stringify(presets))}
+        saveProjectPresets={async (presets) => { await projectsApi.setSetting(projectId, "csv_export_project_presets", JSON.stringify(presets)); }}
       />
     </Dialog>
   );
@@ -932,6 +910,9 @@ export default function NewProjectPage() {
   const [deepLoading, setDeepLoading] = useState(false);
   const [candidatesMap, setCandidatesMap] = useState<Record<string, Candidate[]>>({});
   const [orderedCols, setOrderedCols] = useState<{ column_name: string; is_id: string }[]>([]);
+  // Bare (last-path-segment) names of every nested report field, e.g. "main_power_w", "oct_depth_mm" —
+  // lets the filter dropdown target deep experiment fields, not just the top-level Experiment row columns.
+  const [deepFieldNames, setDeepFieldNames] = useState<string[]>([]);
 
   // ── Filter state ─────────────────────────────────────────────────────────────────────────
   const [filterState, setFilterState] = useState<FilterState>(FILTER_DEFAULT);
@@ -941,8 +922,9 @@ export default function NewProjectPage() {
   const detailLoadingIds = useRef(new Set<string>());
 
   const [subTab, setSubTab] = useState<number>(0);
+  const [compactView, setCompactView] = useState(false);
   const [triggerBatchReport, setTriggerBatchReport] = useState(false);
-  const [reportExportDirHandle, setReportExportDirHandle] = useState<any>(null);
+  const [reportExportDirHandle] = useState<any>(null);
   const [reportRequestId, setReportRequestId] = useState(0);
   const [reportGenerating, setReportGenerating] = useState(false);
 
@@ -952,7 +934,11 @@ export default function NewProjectPage() {
   useEffect(() => {
     const measure = () => {
       if (tableContainerRef.current) {
-        setPanelTop(Math.round(tableContainerRef.current.getBoundingClientRect().top));
+        // Add scrollY so the measurement is scroll-position-invariant: getBoundingClientRect().top
+        // is viewport-relative and goes negative once the (long, 70+ row) table has scrolled out of
+        // view, which previously got baked into the position:fixed panel's top and pushed its sticky
+        // header off-screen above the viewport whenever this effect re-ran while scrolled.
+        setPanelTop(Math.round(tableContainerRef.current.getBoundingClientRect().top + window.scrollY));
       }
     };
     const raf = requestAnimationFrame(measure);
@@ -971,15 +957,40 @@ export default function NewProjectPage() {
     setExperiments(r.data);
   }, []);
 
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: fetch projects on mount / when loadProjects identity changes
   useEffect(() => { loadProjects(); }, [loadProjects]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: fetch experiments (or clear them) when the selected project changes
     if (selectedId) loadExperiments(selectedId);
     else setExperiments([]);
   }, [selectedId, loadExperiments]);
 
+  // Load nested report field names (for the filter dropdown) whenever the selected project changes
+  useEffect(() => {
+    if (!selectedId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: clear derived state when no project is selected
+      setDeepFieldNames([]);
+      return;
+    }
+    let cancelled = false;
+    projectsApi.getReportTableColumns(selectedId).then(res => {
+      if (cancelled) return;
+      const names = new Set<string>();
+      for (const { fields } of res.data) {
+        for (const { key } of fields) {
+          const parts = key.split(" / ");
+          names.add(parts[parts.length - 1]);
+        }
+      }
+      setDeepFieldNames([...names]);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [selectedId]);
+
   // Reset detail, filter and tab when project changes
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: reset derived UI state when the selected project changes
     setSelectedExpId(null);
     setDeepDetail(null);
     setFilterState(FILTER_DEFAULT);
@@ -1110,6 +1121,20 @@ export default function NewProjectPage() {
   };
 
   const colNames = useMemo(() => orderedCols.map((c) => c.column_name), [orderedCols]);
+
+  // Field options for the filter dropdown: the raw Experiment columns plus every nested
+  // report field's bare name (deduped), so "All fields" search can also target a specific
+  // deep field (e.g. "main_power_w") — matchDeep already does suffix matching against these.
+  const filterFieldCols = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { column_name: string }[] = [];
+    for (const name of [...colNames, ...deepFieldNames]) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      out.push({ column_name: name });
+    }
+    return out;
+  }, [colNames, deepFieldNames]);
 
   const visibleExps = useMemo(() => {
     if (!filterState.value) return experiments;
@@ -1500,6 +1525,14 @@ export default function NewProjectPage() {
                     <DownloadIcon fontSize="small" />
                   </IconButton>
                 </Tooltip>
+                <Tooltip title="Export project bundle (DB file + linked data files as .zip)">
+                  <IconButton
+                    size="small"
+                    onClick={() => window.open(`http://localhost:8000${projectsApi.exportBundle(selectedId!)}`, "_blank")}
+                  >
+                    <FolderZipIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
                 <Tooltip title="Export project experiments as CSV">
                   <IconButton
                     size="small"
@@ -1577,7 +1610,7 @@ export default function NewProjectPage() {
 
             <Divider />
 
-            {/* Tabs: Experiment List | Analysis */}
+            {/* Tabs: Experiment List | Analysis | Masters */}
             <Tabs
               value={subTab}
               onChange={(_, v) => { if (!reportGenerating) setSubTab(v); }}
@@ -1586,6 +1619,7 @@ export default function NewProjectPage() {
             >
               <Tab label="Experiment List" sx={{ minHeight: 36, py: 0.5, fontSize: 13 }} />
               <Tab label="Analysis" sx={{ minHeight: 36, py: 0.5, fontSize: 13 }} />
+              <Tab label="Masters" sx={{ minHeight: 36, py: 0.5, fontSize: 13 }} />
             </Tabs>
 
             {subTab === 1 && (
@@ -1601,14 +1635,36 @@ export default function NewProjectPage() {
 
             {subTab === 0 && (
             <Box sx={{ width: "100%" }}>
-              <Box sx={{ mb: 1, paddingRight: (deepDetail !== null || deepLoading) ? "41vw" : 0 }}>
-                <ExperimentFilterBar
-                  filter={filterState}
-                  onChange={setFilterState}
-                  cols={orderedCols}
-                  loading={cacheLoading}
+              <Box sx={{ mb: 1, paddingRight: (deepDetail !== null || deepLoading) ? "41vw" : 0, display: "flex", alignItems: "center", gap: 2 }}>
+                <Box sx={{ flex: 1 }}>
+                  <ExperimentFilterBar
+                    filter={filterState}
+                    onChange={setFilterState}
+                    cols={filterFieldCols}
+                    loading={cacheLoading}
+                  />
+                </Box>
+                <FormControlLabel
+                  control={<Switch size="small" checked={compactView} onChange={(_, checked) => setCompactView(checked)} />}
+                  label="Table View"
+                  sx={{ whiteSpace: "nowrap" }}
                 />
               </Box>
+              {compactView ? (
+              <Box sx={{ paddingRight: (deepDetail !== null || deepLoading) ? "41vw" : 0 }}>
+                <ExperimentQuickTable
+                  key={selectedId ?? ""}
+                  projectId={selectedId ?? ""}
+                  experiments={visibleExps}
+                  selectedExpId={selectedExpId}
+                  onRowClick={handleExpRowClick}
+                  onCopy={handleCloneExp}
+                  onEdit={(exp) => { setEditingExp({ ...exp }); setShowExpForm(true); }}
+                  onDelete={handleDeleteExp}
+                  onDataChanged={() => { if (selectedId) void loadExperiments(selectedId); }}
+                />
+              </Box>
+              ) : (
               <Box sx={{ paddingRight: (deepDetail !== null || deepLoading) ? "41vw" : 0 }}>
               <TableContainer component={Paper} variant="outlined" ref={tableContainerRef} sx={{ overflowX: "auto" }}>
               <Table size="small" sx={{ tableLayout: "auto", minWidth: 1100, "& tbody td": { paddingTop: "0 !important", paddingBottom: "0 !important", px: "6px", lineHeight: "1.4" } }}>
@@ -1679,6 +1735,7 @@ export default function NewProjectPage() {
               </Table>
               </TableContainer>
               </Box>
+              )}
 
               {/* Detail panel – fixed full height below AppBar */}
               {(deepDetail !== null || deepLoading) && (
@@ -1715,6 +1772,10 @@ export default function NewProjectPage() {
                 </Box>
               )}
             </Box>
+            )}
+
+            {subTab === 2 && selectedId && (
+              <ProjectMastersTab key={selectedId} projectId={selectedId} />
             )}
           </>
         )}

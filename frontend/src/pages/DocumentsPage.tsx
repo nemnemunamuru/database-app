@@ -22,6 +22,7 @@ export default function DocumentsPage({ darkMode }: Props) {
       .finally(() => setLiveLoading(false));
   };
 
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: fetch live ER diagram on mount
   useEffect(() => { loadLive(); }, []);
 
   return (

@@ -160,7 +160,7 @@ function highlightRoleColumns(svgEl: SVGSVGElement) {
     anchorEl.style.setProperty("font-weight", "700", "important");
 
     try {
-      const box = anchorEl.getBBox();
+      anchorEl.getBBox(); // force layout so getBoundingClientRect() below is accurate
       const screenBox = anchorEl.getBoundingClientRect();
 
       const centerX = screenBox.left + screenBox.width / 2;
@@ -264,7 +264,7 @@ export default function MermaidChart({ chart, darkMode }: Props) {
     >
       {renderError ? (
         <Box sx={{ p: 2 }}>
-          <Typography color="error" variant="body2" fontFamily="monospace" sx={{ whiteSpace: "pre-wrap" }}>
+          <Typography color="error" variant="body2" sx={{ whiteSpace: "pre-wrap", fontFamily: "monospace" }}>
             Mermaid render error:{"\n"}{renderError}
           </Typography>
         </Box>

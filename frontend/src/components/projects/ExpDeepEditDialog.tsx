@@ -24,7 +24,7 @@ import { projectsApi } from "../../api/projects";
 import { fetchExperimentDetail, createExperiment, updateExperiment } from "../../api/experiments";
 import type { Experiment } from "../../api/experiments";
 import { IdPickerDialog } from "../common/IdPickerDialog";
-import { columnDefsTableApi, trajectoryTypeDefsApi, dynParamsApi } from "../../api/masters";
+import { columnDefsTableApi, trajectoryTypeDefsApi } from "../../api/masters";
 import type { TrajectoryTypeDef } from "../../api/masters";
 
 // Table name → main DB API path (used in main-mode record creation)
@@ -280,11 +280,13 @@ const NODE_DEFS: Record<string, NodeDef> = {
       { key: "spatter_flag",           label: "spatter_flag",           type: "boolean" },
       { key: "spatter_severity",       label: "spatter_severity",       type: "number" },
       { key: "gap_opening_flag",       label: "gap_opening_flag",       type: "boolean" },
+      { key: "gap_opening_mm",         label: "gap_opening_mm",         type: "number" },
       { key: "crack_flag",             label: "crack_flag",             type: "boolean" },
       { key: "crack_severity",         label: "crack_severity",         type: "number" },
       { key: "glass_contamination",    label: "glass_contamination",    type: "boolean" },
       { key: "surface_contamination",  label: "surface_contamination",  type: "boolean" },
       { key: "penetration_flag",       label: "penetration_flag",       type: "boolean" },
+      { key: "dissimilar_material_flag", label: "dissimilar_material_flag", type: "boolean" },
       { key: "remarks",                label: "remarks",                type: "text" },
     ],
   },
@@ -403,8 +405,7 @@ function FieldGrid({
                 fullWidth size="small" label={f.label}
                 type={isDatetime ? "datetime-local" : "date"}
                 value={inputVal}
-                InputLabelProps={{ shrink: true }}
-                InputProps={{ readOnly }}
+                slotProps={{ inputLabel: { shrink: true }, input: { readOnly } }}
                 onChange={(e) => {
                   if (readOnly) return;
                   const v = e.target.value;
@@ -447,7 +448,7 @@ function FieldGrid({
               type={f.type === "number" ? "number" : "text"}
               multiline={f.type === "text"} rows={f.type === "text" ? 2 : undefined}
               value={raw != null ? String(raw) : ""}
-              InputProps={{ readOnly }}
+              slotProps={{ input: { readOnly } }}
               onChange={(e) => {
                 if (readOnly) return;
                 const v = f.type === "number"
@@ -593,7 +594,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
         }
       } catch { /* ignore */ }
     } catch { /* ignore */ }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+   
   }, []);
 
   // Merge static NODE_DEF fields with candidates (for select dropdowns) + extra fields
@@ -628,6 +629,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
   // ── Load deep tree on open ────────────────────────────────────────────────
   useEffect(() => {
     if (!open) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: reset dialog state each time it opens for a (possibly new) experiment
     setForm(initial);
     setNodes({});
     deepRef.current = {};
@@ -700,29 +702,6 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
     const deep = deepRef.current;
     let rawData: Record<string, unknown> | null = null;
     let rows: Record<string, unknown>[] | null = null;
-
-    const deepKeyMap: Record<string, string> = {
-      galvano_system: "galvano_system",
-      ftheta: "galvano_system",        // nested under galvano_system.ftheta
-      optics_group: "galvano_system",  // galvano_system.optics_rows
-      laser_device: "galvano_system",  // nested
-      laser_beams: "galvano_system",
-      doe: "galvano_system",
-      welding_condition: "welding_condition",
-      trajectory_set: "welding_condition",
-      main_trajectory: "welding_condition",
-      line_parameter: "welding_condition",
-      sub_trajectory: "welding_condition",
-      wobbling_parameter: "welding_condition",
-      experiment_material: "experiment_material",
-      material_state: "experiment_material",
-      material: "experiment_material",
-      shielding_condition: "shielding_condition",
-      result: "result",
-      observation: "observation",
-      file: "file",
-      project: "project",
-    };
 
     const extractFromDeep = (key: string): Record<string, unknown> | null => {
       const gs = deep["galvano_system"] as Record<string, unknown> | null;
@@ -967,11 +946,10 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
 
   // ── Sub-node FK change: update parent's FK field and mark parent dirty ────
   // Extract a node's raw data from the deep preload cache (including PK)
-  const extractFromDeepRef = (nk: string): Record<string, unknown> | null | undefined => {
-    const deep = deepRef.current;
+  const extractFromDeepRef = (nk: string, deep: Record<string, unknown>): Record<string, unknown> | null | undefined => {
     // Normalize: /detail endpoint uses 'optics', deep endpoint uses 'optics_rows'
     const gsRaw = deep["galvano_system"] as Record<string, unknown> | null;
-    const gs = gsRaw ? {
+    const gs: (Record<string, unknown> & { optics_rows?: Record<string, unknown>[] }) | null = gsRaw ? {
       ...gsRaw,
       optics_rows: (gsRaw["optics_rows"] ?? gsRaw["optics"]) as Record<string, unknown>[] | undefined,
     } : null;
@@ -1019,7 +997,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
   // Extract a node's data (minus PK) from the deep preload cache
   const getDataFromDeep = (nk: string): Record<string, unknown> => {
     const def = NODE_DEFS[nk];
-    const raw = extractFromDeepRef(nk);
+    const raw = extractFromDeepRef(nk, deepRef.current);
     if (!raw) return {};
     const clean = { ...raw };
     delete clean[def.pkField];
@@ -1074,7 +1052,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
       };
       for (const key of Object.keys(NODE_DEFS)) {
         if (key !== nodeKey && !isDescendant(nodeKey, key)) continue;
-        const raw = key === nodeKey ? freshData : extractFromDeepRef(key);
+        const raw = key === nodeKey ? freshData : extractFromDeepRef(key, deepRef.current);
         const data = { ...(raw ?? {}) };
         delete data[NODE_DEFS[key].pkField];
         next[key] = { expanded: true, loading: false, original: raw ?? {}, data, dirty: false };
@@ -1178,7 +1156,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
             };
             continue;
           }
-          const raw = extractFromDeepRef(k);
+          const raw = extractFromDeepRef(k, deepRef.current);
           if (raw !== undefined) {
             const clean = { ...(raw ?? {}) };
             if (def.pkField) delete clean[def.pkField];
@@ -1296,7 +1274,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
                 .filter((r) => !isBlankRowData(r))
             : ((deep["galvano_system"] as Record<string, unknown>)?.optics_rows as Record<string, unknown>[]) ?? [];
 
-          for (const rowData of sourceRows.map((r) => ({ ...r, optics_id: newOpticsId }))) {
+          for (const rowData of sourceRows.map((r): Record<string, unknown> => ({ ...r, optics_id: newOpticsId }))) {
             if (isDirty("laser_device", "laser_beams")) {
               const ldData = getNodeData("laser_device");
               if (isDirty("laser_beams")) {
@@ -1328,8 +1306,8 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
       }
 
       // ── welding branch ──────────────────────────────────────────────────
-      const mainType = (nodes.main_trajectory?.data ?? extractFromDeepRef("main_trajectory"))?.main_trajectory_type;
-      const subType = (nodes.sub_trajectory?.data ?? extractFromDeepRef("sub_trajectory"))?.sub_trajectory_type;
+      const mainType = (nodes.main_trajectory?.data ?? extractFromDeepRef("main_trajectory", deep))?.main_trajectory_type;
+      const subType = (nodes.sub_trajectory?.data ?? extractFromDeepRef("sub_trajectory", deep))?.sub_trajectory_type;
       const mainParameterKey = trajectoryTypeDefsRef.current.find(td => td.parent === "main" && td.type_name === mainType)?.param_table ?? "line_parameter";
       const subParameterKey = trajectoryTypeDefsRef.current.find(td => td.parent === "sub" && td.type_name === subType)?.param_table ?? "wobbling_parameter";
       if (isDirty("welding_condition", "trajectory_set", "main_trajectory", mainParameterKey, "sub_trajectory", subParameterKey)) {
@@ -1499,7 +1477,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
       case "material_state": return ((emFirst?.material_state as Record<string, unknown>)?.[def.pkField] as string) ?? null;
       case "material": return (((emFirst?.material_state as Record<string, unknown>)?.material as Record<string, unknown>)?.[def.pkField] as string) ?? null;
       case "project": return (deepData["project"] as Record<string, unknown> | null)?.project_id as string ?? null;
-      default: return (extractFromDeepRef(nodeKey)?.[def.pkField] as string) ?? null;
+      default: return (extractFromDeepRef(nodeKey, deepData)?.[def.pkField] as string) ?? null;
     }
   };
 
@@ -1509,13 +1487,13 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
     if (!def?.children) return undefined;
     if (nodeKey === "main_trajectory") {
       const typeName = (nodeData?.["main_trajectory_type"] ?? "") as string;
-      const td = trajectoryTypeDefsRef.current.find(d => d.parent === "main" && d.type_name === typeName);
+      const td = trajectoryTypeDefs.find(d => d.parent === "main" && d.type_name === typeName);
       if (td && NODE_DEFS[td.param_table]) return [td.param_table];
       return ["line_parameter"]; // fallback
     }
     if (nodeKey === "sub_trajectory") {
       const typeName = (nodeData?.["sub_trajectory_type"] ?? "") as string;
-      const td = trajectoryTypeDefsRef.current.find(d => d.parent === "sub" && d.type_name === typeName);
+      const td = trajectoryTypeDefs.find(d => d.parent === "sub" && d.type_name === typeName);
       if (td && NODE_DEFS[td.param_table]) return [td.param_table];
       return ["wobbling_parameter"]; // fallback
     }
@@ -1546,7 +1524,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
       >
         <AccordionSummary expandIcon={<ExpandMoreIcon />} sx={{ minHeight: 44 }}>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1, width: "100%" }}>
-            <Typography variant="body2" fontWeight={600} sx={{ minWidth: 160 }}>{def.label}</Typography>
+            <Typography variant="body2" sx={{ minWidth: 160, fontWeight: 600 }}>{def.label}</Typography>
             {currentId ? (
               <Tooltip title={currentId}>
                 <Typography variant="caption" sx={{ fontFamily: "monospace", color: "text.secondary" }}>
@@ -1644,7 +1622,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
               {getEffectiveChildren(nodeKey, node?.data) && isExpanded && (
                 <Box sx={{ mt: 1.5 }}>
                   {(getEffectiveChildren(nodeKey, node?.data) ?? [])
-                    .filter((ck) => nodeKey !== "optics_group") // optics_group children rendered per-row
+                    .filter((_ck) => nodeKey !== "optics_group") // optics_group children rendered per-row
                     .map((ck) => renderNode(ck, 1))}
                 </Box>
               )}
@@ -1692,7 +1670,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
             >
               <AccordionSummary expandIcon={<ExpandMoreIcon />} sx={{ minHeight: 52 }}>
                 <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, width: "100%" }}>
-                  <Typography variant="subtitle2" fontWeight={700} sx={{ minWidth: 190 }}>
+                  <Typography variant="subtitle2" sx={{ minWidth: 190, fontWeight: 700 }}>
                     {def.label}
                   </Typography>
                   {fkVal ? (
@@ -1776,7 +1754,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
                                 />
                                 {msData && (
                                   <Box sx={{ mt: 1, ml: 1, pl: 1.5, borderLeft: "2px solid", borderColor: "divider" }}>
-                                    <Typography variant="caption" color="text.secondary" fontWeight={600} sx={{ display: "block", mb: 0.5 }}>Material State</Typography>
+                                    <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 0.5, fontWeight: 600 }}>Material State</Typography>
                                     <FieldGrid
                                       fields={getNodeFields("material_state")}
                                       data={msData}
@@ -1784,7 +1762,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
                                     />
                                     {matData && (
                                       <Box sx={{ mt: 1, ml: 1, pl: 1.5, borderLeft: "2px solid", borderColor: "divider" }}>
-                                        <Typography variant="caption" color="text.secondary" fontWeight={600} sx={{ display: "block", mb: 0.5 }}>Material</Typography>
+                                        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 0.5, fontWeight: 600 }}>Material</Typography>
                                         <FieldGrid
                                           fields={getNodeFields("material")}
                                           data={matData}
@@ -1810,7 +1788,7 @@ export default function ExpDeepEditDialog({ open, initial, title, saving, projec
                         {getEffectiveChildren(nodeKey, node?.data) && isExpanded && (
                           <Box sx={{ mt: 1.5 }}>
                             {(getEffectiveChildren(nodeKey, node?.data) ?? [])
-                              .filter((ck) => !NODE_DEFS[nodeKey]?.isArray)
+                              .filter((_ck) => !NODE_DEFS[nodeKey]?.isArray)
                               .map((ck) => renderNode(ck, 0))}
                           </Box>
                         )}

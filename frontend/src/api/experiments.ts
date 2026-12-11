@@ -126,3 +126,6 @@ export const exportExperimentsCsv = (columns?: string[], projectId?: string) =>
 
 export const getLogFile = (filename: string, ds: number) =>
   api.get<{ headers: string[]; rows: Record<string, number>[] }>(`/api/io/log-file/${encodeURIComponent(filename)}`, { params: { ds } });
+
+export const listDataFiles = () =>
+  api.get<{ path: string; size: number; modified: number }[]>("/api/io/data-files");

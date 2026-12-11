@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useCallback, ReactNode } from "react";
+import { createContext, useContext, useState, useCallback, type ReactNode } from "react";
 
 interface UndoContextValue {
   undoLabel: string;
@@ -37,4 +37,5 @@ export function UndoProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- Provider + hook is the standard context pattern
 export const useUndo = () => useContext(UndoContext);

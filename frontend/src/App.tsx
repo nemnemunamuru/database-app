@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, lazy, Suspense } from "react";
 import {
-  AppBar, Box, Button, CssBaseline, Dialog, DialogActions, DialogContent,
+  AppBar, Box, Button, CircularProgress, CssBaseline, Dialog, DialogActions, DialogContent,
   DialogTitle, IconButton, Tab, Tabs, TextField, Toolbar, Typography,
   createTheme, ThemeProvider,
 } from "@mui/material";
@@ -11,17 +11,23 @@ import AdminPanelSettingsIcon from "@mui/icons-material/AdminPanelSettings";
 import SmartToyIcon from "@mui/icons-material/SmartToy";
 import CloseIcon from "@mui/icons-material/Close";
 import NewProjectPage from "./pages/NewProjectPage";
-import ExperimentPage from "./pages/ExperimentPage";
-import MasterPage from "./pages/MasterPage";
-import IoPage from "./pages/IoPage";
-import SettingsPage from "./pages/SettingsPage";
-import DocumentsPage from "./pages/DocumentsPage";
-import ChatbotDialog from "./components/chat/ChatbotDialog";
+const ExperimentPage = lazy(() => import("./pages/ExperimentPage"));
+const MasterPage = lazy(() => import("./pages/MasterPage"));
+const IoPage = lazy(() => import("./pages/IoPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const DocumentsPage = lazy(() => import("./pages/DocumentsPage"));
+const ChatbotDialog = lazy(() => import("./components/chat/ChatbotDialog"));
 import { settingsApi } from "./api/settings";
 import { UndoProvider, useUndo } from "./context/UndoContext";
 import { OctProvider, useOct } from "./context/OctContext";
 
 const MAIN_TABS = ["New Project", "Experiments", "Masters", "Import / Export", "Settings", "Documents"];
+
+function TabFallback() {
+  return (
+    <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}><CircularProgress /></Box>
+  );
+}
 
 function AppContent() {
   const [mainTab, setMainTab] = useState(0);
@@ -161,14 +167,18 @@ function AppContent() {
         </AppBar>
         <Box sx={{ px: 2, py: 1.5, flexGrow: 1, width: "100%", color: "text.primary" }}>
           {mainTab === 0 && <NewProjectPage />}
-          {mainTab === 1 && <ExperimentPage />}
-          {mainTab === 2 && <MasterPage />}
-          {mainTab === 3 && <IoPage isAdmin={isAdmin} />}
-          {mainTab === 4 && <SettingsPage darkMode={darkMode} onToggleDark={handleToggleDark} isAdmin={isAdmin} chatbotSize={chatbotSize} onChangeChatbotSize={setChatbotSize} />}
-          {mainTab === 5 && <DocumentsPage darkMode={darkMode} />}
+          <Suspense fallback={<TabFallback />}>
+            {mainTab === 1 && <ExperimentPage />}
+            {mainTab === 2 && <MasterPage />}
+            {mainTab === 3 && <IoPage isAdmin={isAdmin} />}
+            {mainTab === 4 && <SettingsPage darkMode={darkMode} onToggleDark={handleToggleDark} isAdmin={isAdmin} chatbotSize={chatbotSize} onChangeChatbotSize={setChatbotSize} />}
+            {mainTab === 5 && <DocumentsPage darkMode={darkMode} />}
+          </Suspense>
         </Box>
 
-        <ChatbotDialog open={chatbotOpen} onClose={() => setChatbotOpen(false)} size={chatbotSize} />
+        <Suspense fallback={null}>
+          <ChatbotDialog open={chatbotOpen} onClose={() => setChatbotOpen(false)} size={chatbotSize} />
+        </Suspense>
         <Dialog open={showLoginDialog} onClose={() => setShowLoginDialog(false)} maxWidth="xs" fullWidth>
           <DialogTitle>Administrator Login</DialogTitle>
           <DialogContent>

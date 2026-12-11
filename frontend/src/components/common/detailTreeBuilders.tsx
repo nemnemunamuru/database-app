@@ -3,8 +3,8 @@
  * Used by ExperimentDetailPanel, MasterPage, and NewProjectPage to guarantee
  * identical structure and coloring across all three views.
  */
-import { Chip } from "@mui/material";
 import type { TItem } from "../masters/EntityCrud";
+import { BoolChip } from "./BoolChip";
 
 // ── Shared value helpers ──────────────────────────────────────────────────────
 export const f = (v: unknown, unit = ""): string | null =>
@@ -12,18 +12,6 @@ export const f = (v: unknown, unit = ""): string | null =>
 
 export const fDate = (v: unknown): string | null =>
   v != null ? String(v).replace(/[T ]00:00:00$/, "") : null;
-
-// ── BoolChip (boolean value display) ─────────────────────────────────────────
-export const BoolChip = ({ v }: { v: boolean | null | undefined }) =>
-  v == null ? <>—</> : (
-    <Chip
-      label={v ? "Yes" : "No"}
-      size="small"
-      color={v ? "error" : "success"}
-      variant="outlined"
-      sx={{ height: 16, fontSize: 10, "& .MuiChip-label": { px: 0.5 } }}
-    />
-  );
 
 // ── Atomic sub-entity builders ────────────────────────────────────────────────
 

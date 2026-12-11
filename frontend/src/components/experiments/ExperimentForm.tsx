@@ -29,6 +29,7 @@ export default function ExperimentForm({ initial, onSaved, onCancel, onSavedAndN
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: reset form when a different experiment is passed in
     setForm(initial ? { ...EMPTY, ...initial } : { ...EMPTY });
   }, [initial]);
 
@@ -58,7 +59,7 @@ export default function ExperimentForm({ initial, onSaved, onCancel, onSavedAndN
 
   return (
     <Paper sx={{ p: 3 }}>
-      <Typography variant="h6" mb={2}>{isEdit ? "Edit Experiment" : "New Experiment"}</Typography>
+      <Typography variant="h6" sx={{ mb: 2 }}>{isEdit ? "Edit Experiment" : "New Experiment"}</Typography>
       <Divider sx={{ mb: 2 }} />
       <Grid container spacing={2}>
         {[
@@ -71,7 +72,7 @@ export default function ExperimentForm({ initial, onSaved, onCancel, onSavedAndN
           { key: "file_id", label: "file_id" },
           { key: "project_id", label: "project_id" },
         ].map(({ key, label }) => (
-          <Grid item xs={12} sm={6} key={key}>
+          <Grid size={{ xs: 12, sm: 6 }} key={key}>
             <TextField
               fullWidth
               size="small"
@@ -82,7 +83,7 @@ export default function ExperimentForm({ initial, onSaved, onCancel, onSavedAndN
             />
           </Grid>
         ))}
-        <Grid item xs={12}>
+        <Grid size={{ xs: 12 }}>
           <TextField
             fullWidth
             size="small"

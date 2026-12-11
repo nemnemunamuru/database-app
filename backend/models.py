@@ -257,11 +257,13 @@ class Result(Base):
     spatter_flag = Column(Boolean)
     spatter_severity = Column(Float)
     gap_opening_flag = Column(Boolean)
+    gap_opening_mm = Column(Float)
     crack_flag = Column(Boolean)
     crack_severity = Column(Float)
     glass_contamination = Column(Boolean)
     surface_contamination = Column(Boolean)
     penetration_flag = Column(Boolean)
+    dissimilar_material_flag = Column(Boolean)
     remarks = Column(Text)
 
     experiments = relationship("Experiment", back_populates="result")
@@ -290,6 +292,7 @@ class Project(Base):
     __tablename__ = "project"
     project_id   = Column(String, primary_key=True, default=new_uuid)
     project_name = Column(String)
+    remarks      = Column(Text)
 
     experiments = relationship("Experiment", back_populates="project")
 

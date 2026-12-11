@@ -81,6 +81,28 @@ _CUSTOM_COL_TYPE_MAP = {
     "date": "TEXT", "datetime": "TEXT",
 }
 
+# Tables whose PK column was historically created as "{table}_id" but the ORM
+# model (and the generic trajectory-type dyn-param system) expects the shared
+# main/sub_trajectory_type_parameter_id name instead.
+_DYN_PARAM_PK_RENAMES = {
+    "circle_parameter":  ("circle_parameter_id",  "main_trajectory_type_parameter_id"),
+    "spiral_parameter":  ("spiral_parameter_id",  "main_trajectory_type_parameter_id"),
+    "eight_parameter":   ("eight_parameter_id",   "sub_trajectory_type_parameter_id"),
+    "raster_parameter":  ("raster_parameter_id",  "sub_trajectory_type_parameter_id"),
+}
+
+
+def _migrate_dyn_param_pk_names(conn) -> None:
+    """Rename legacy PK columns on circle/spiral/eight/raster_parameter to match the ORM model."""
+    for table, (old_col, new_col) in _DYN_PARAM_PK_RENAMES.items():
+        try:
+            cols = {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
+        except Exception:
+            continue  # table may not exist yet
+        if old_col in cols and new_col not in cols:
+            conn.execute(text(f'ALTER TABLE "{table}" RENAME COLUMN "{old_col}" TO "{new_col}"'))
+            conn.commit()
+
 
 def _migrate_experiment_custom_cols(conn, existing_cols: set) -> None:
     """Add any non-pk/fk columns from column_defs(EXPERIMENT) to the experiment table."""
@@ -102,6 +124,8 @@ def _migrate_experiment_custom_cols(conn, existing_cols: set) -> None:
 def _migrate():
     """Apply incremental schema changes to existing DB without losing data."""
     with engine.connect() as conn:
+        _migrate_dyn_param_pk_names(conn)
+
         cols = {row[1] for row in conn.execute(text("PRAGMA table_info(experiment)"))}
         if "project_id" not in cols:
             conn.execute(text("ALTER TABLE experiment ADD COLUMN project_id TEXT REFERENCES project(project_id)"))
@@ -118,6 +142,13 @@ def _migrate():
             conn.execute(text("ALTER TABLE column_def ADD COLUMN formula TEXT"))
             conn.commit()
             coldef_cols.add("formula")
+
+        # Add new result columns if missing (mirrors project DB migration)
+        result_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(result)"))}
+        for col, col_type in [("gap_opening_mm", "REAL"), ("dissimilar_material_flag", "INTEGER")]:
+            if col not in result_cols:
+                conn.execute(text(f"ALTER TABLE result ADD COLUMN {col} {col_type}"))
+                conn.commit()
 
         # Auto-add custom columns defined in column_defs for EXPERIMENT table
         _migrate_experiment_custom_cols(conn, cols)

@@ -11,6 +11,7 @@ import api from "../api/client";
 interface Props { isAdmin?: boolean; }
 export default function IoPage({ isAdmin = false }: Props) {
   const [tab, setTab] = useState(0);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: reset to first tab when admin status changes
   useEffect(() => { setTab(0); }, [isAdmin]);
 
   // Import tab state

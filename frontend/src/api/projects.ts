@@ -27,6 +27,11 @@ export interface ReportFieldSection {
   fields: string[];
 }
 
+export interface ReportTableColumnSection {
+  section: string;
+  fields: { key: string; normalized: string }[];
+}
+
 export interface ReportConfig {
   hidden_fields: string[];
   layout_mode: "sectioned" | "combined_by_experiment";
@@ -37,6 +42,10 @@ export interface ReportConfig {
   experiment_fields: string[] | null;
   ai_discussion_enabled: boolean;
 }
+
+export type QuickEditResponse =
+  | { status: "applied"; id: string; data: Record<string, unknown> }
+  | { status: "needs_confirmation"; matches: { id: string; data: Record<string, unknown> }[]; candidate: Record<string, unknown> };
 
 export const projectsApi = {
   list: () =>
@@ -80,6 +89,9 @@ export const projectsApi = {
   exportDb: (id: string) =>
     `/api/projects/${id}/export/db`,
 
+  exportBundle: (id: string) =>
+    `/api/projects/${id}/export/bundle`,
+
   exportColumns: (id: string) =>
     api.get<{ columns: string[] }>(`/api/projects/${id}/export/columns`),
 
@@ -94,6 +106,9 @@ export const projectsApi = {
 
   reportFields: (id: string) =>
     api.get<ReportFieldSection[]>(`/api/projects/${id}/report/fields`),
+
+  getReportTableColumns: (id: string) =>
+    api.get<ReportTableColumnSection[]>(`/api/projects/${id}/report/table-columns`),
 
   getReportConfig: (id: string) =>
     api.get<ReportConfig>(`/api/projects/${id}/report/config`),
@@ -123,4 +138,24 @@ export const projectsApi = {
     api.post<{ result_id: string } & Record<string, number>>(
       `/api/projects/${projectId}/experiments/${expId}/write-result`, fields
     ),
+
+  getReportTableRows: (projectId: string) =>
+    api.get<{ experiment_id: string; values: Record<string, unknown> }[]>(
+      `/api/projects/${projectId}/report/table-rows`,
+    ),
+
+  getQuickEditFieldTypes: () =>
+    api.get<Record<string, Record<string, string>>>("/api/projects/quick-edit/field-types"),
+
+  quickEditField: (
+    projectId: string, expId: string,
+    body: { node_key: string; field: string; value: unknown; resolution?: "new" | "merge"; target_id?: string; material_role?: string },
+  ) =>
+    api.post<QuickEditResponse>(`/api/projects/${projectId}/experiments/${expId}/quick-edit`, body),
+
+  previewUnusedMasters: (projectId: string) =>
+    api.get<{ counts: Record<string, number>; total: number }>(`/api/projects/${projectId}/masters/unused/preview`),
+
+  deleteUnusedMasters: (projectId: string) =>
+    api.delete<{ deleted: Record<string, number>; total: number }>(`/api/projects/${projectId}/masters/unused`),
 };

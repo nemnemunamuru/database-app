@@ -6,13 +6,13 @@
  * Double-click  → apply (calls onApply and closes)
  * "Apply" button → same as double-click on highlighted item
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Box, Button, CircularProgress, Dialog, DialogActions, DialogContent,
   DialogTitle, Divider, List, ListItemButton, ListItemText, Paper, Typography,
 } from "@mui/material";
 import api from "../../api/client";
-import { FK_CONFIG } from "./IdSelectField";
+import { FK_CONFIG } from "./fkConfig";
 import { TreeBlock } from "../experiments/ExperimentDetailPanel";
 import type { TItem } from "../experiments/ExperimentDetailPanel";
 import type { Candidate } from "../masters/EntityCrud";
@@ -65,7 +65,7 @@ function buildTree(record: unknown): TItem[] {
     });
   }
   const obj = record as Record<string, unknown>;
-  return Object.entries(obj).flatMap(([k, v]) => {
+  return Object.entries(obj).flatMap(([k, v]): TItem[] => {
     if (SKIP_KEYS.has(k)) return [];
     if (v == null || v === "") return [];
     // Skip FK UUID columns (key ends in _id, value looks like a UUID)
@@ -111,7 +111,10 @@ interface Props {
 
 export function IdPickerDialog({ open, onClose, fieldName, currentValue, onApply, dialogTitle, apiPath }: Props) {
   const baseConfig = FK_CONFIG[fieldName];
-  const cfg = baseConfig && apiPath ? { ...baseConfig, apiPath } : baseConfig;
+  const cfg = useMemo(
+    () => (baseConfig && apiPath ? { ...baseConfig, apiPath } : baseConfig),
+    [baseConfig, apiPath],
+  );
   const [options, setOptions] = useState<OptionItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [highlighted, setHighlighted] = useState<string | null>(null);
@@ -146,6 +149,7 @@ export function IdPickerDialog({ open, onClose, fieldName, currentValue, onApply
 
   useEffect(() => {
     if (!open || !cfg) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: reset highlight/detail when the picker opens for a (possibly new) field
     setHighlighted(currentValue);
     setDetail(null);
     setLoading(true);
@@ -171,7 +175,7 @@ export function IdPickerDialog({ open, onClose, fieldName, currentValue, onApply
       })
       .catch(() => {})
       .finally(() => setLoading(false));
-  }, [open, fieldName, apiPath]);
+  }, [open, cfg, currentValue]);
 
   const handleSingleClick = (opt: OptionItem) => {
     setHighlighted(opt.id);
@@ -269,7 +273,7 @@ export function IdPickerDialog({ open, onClose, fieldName, currentValue, onApply
 
         {/* ── Right: detail ── */}
         {detail !== null && (
-          <Box sx={{ flex: 1, overflow: "auto", p: 1.5, bgcolor: "grey.50" }}>
+          <Box sx={{ flex: 1, overflow: "auto", p: 1.5, bgcolor: "action.hover" }}>
             <Typography variant="caption" sx={{ fontFamily: "monospace", color: "text.secondary", mb: 1, display: "block", wordBreak: "break-all" }}>
               {highlighted}
             </Typography>
